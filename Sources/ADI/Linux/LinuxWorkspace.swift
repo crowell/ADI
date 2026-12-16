@@ -96,6 +96,9 @@ final class LinuxWorkspace {
     var location: Location { Location(address: address, tab: tab) }
     var active: Bool { info != nil && opening == nil }
     var useGraph: Bool { graph && function != nil }
+    var instructionAddress: UInt64 {
+        selectedLine?.instructionAddress(containing: address) ?? address
+    }
     var selectedLine: Instruction? {
         guard tab == .disassembly, !loading, !renderFailed else { return nil }
         if useGraph {
@@ -362,11 +365,17 @@ final class LinuxWorkspace {
     }
 
     func followReference(_ row: SymbolRow, memberHit: PseudocodeHit?) {
-        let view = tab == .pseudo ? Subview.pseudo : .disassembly
         dismiss()
-        navigate(row.address, in: view)
-        // A field token can point at a different instruction from the first on its line.
-        if view == .pseudo, let memberHit { pendingMemberJump = .exact(memberHit) }
+        guard let memberHit else {
+            navigate(row.address, in: tab == .pseudo ? .pseudo : .disassembly)
+            return
+        }
+        let start = memberHit.function.address
+        guard let info, info.function(at: start) == memberHit.function,
+              let backend = try? decompiler.memberBackend(in: info) else { return }
+        if backend != decompiler { selectDecompiler(backend, remember: false) }
+        navigate(info.function(at: row.address)?.address == start ? row.address : start, in: .pseudo)
+        pendingMemberJump = .exact(memberHit)
     }
 
     func refreshMember(_ old: MemberKey, as name: String? = nil) {
@@ -397,16 +406,16 @@ final class LinuxWorkspace {
 
     func display(_ view: Subview) { navigate(address, in: view) }
 
-    func selectDecompiler(_ backend: DecompilerBackend) {
+    func selectDecompiler(_ backend: DecompilerBackend, remember: Bool = true) {
         guard active, let info, edit == nil, resultTitle.isEmpty else { return }
         guard info.decompilers.contains(backend) else {
             error = backend.unavailableMessage
             return
         }
-        DecompilerBackend.preferred = backend
+        if remember { DecompilerBackend.preferred = backend }
         guard backend != decompiler else { return }
         decompiler = backend
-        log(backend.status(in: info))
+        log(remember ? backend.status(in: info) : "Using \(backend.title) to show member references.")
         memberIndex = MemberIndex()
         code = nil
         failedViews[.pseudo] = nil
@@ -543,7 +552,7 @@ final class LinuxWorkspace {
 
     func toggleBreakpoint() {
         guard active else { return }
-        debugger.toggleBreakpoint(address)
+        debugger.toggleBreakpoint(instructionAddress)
         database?.breakpoints = debugger.breakpoints
         guard let database else { return }
         Task { [engine, document] in

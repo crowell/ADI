@@ -30,6 +30,10 @@ extension LinuxWorkspace {
         edit = operation
     }
 
+    func editComment() {
+        prompt(.comment, database?.comments[instructionAddress] ?? "")
+    }
+
     func dismiss() {
         searchTask?.cancel()
         edit = nil
@@ -239,8 +243,9 @@ extension LinuxWorkspace {
     private func apply(_ edit: Edit, _ value: String, at start: UInt64) async throws -> KunaUpdate? {
         switch edit {
         case .comment:
-            try await engine.comment(at: address, text: value)
-            database?.comments[address] = value.isEmpty ? nil : value
+            let site = instructionAddress
+            try await engine.comment(at: site, text: value)
+            database?.comments[site] = value.isEmpty ? nil : value
         case .save:
             let file = URL(fileURLWithPath: value).standardizedFileURL
             guard let database else { throw CancellationError() }
@@ -389,12 +394,13 @@ extension LinuxWorkspace {
         searchTask = Task { [decompiler, memberIndex] in
             do {
                 if let member, let info {
-                    if tab == .pseudo, let code, let function, !function.isImport {
+                    let backend = try decompiler.memberBackend(in: info)
+                    if tab == .pseudo, backend == decompiler, let code, let function, !function.isImport {
                         memberIndex.record(FunctionMembers(code, in: function), at: function.address)
                     }
                     let owners = try await engine.memberOwners(for: member.owner)
                     try await memberIndex.search(member, in: info.functions.filter { !$0.isImport }, owners: owners,
-                        load: { try await self.engine.members(in: $0, using: decompiler) }, update: { results in
+                        load: { try await self.engine.members(in: $0, using: backend) }, update: { results in
                             guard !Task.isCancelled else { return }
                             self.memberHits = results.hits
                             self.hits = results.hits.map {

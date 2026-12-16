@@ -33,6 +33,15 @@ struct DecompilerBackend: Hashable, Sendable {
 
     var supportsEditing: Bool { self == .r2ghidra || self == .kuna }
 
+    /// The index needs field ownership and token ranges from the same backend
+    /// that displays a selected result. Read-only plugins lack this metadata.
+    func memberBackend(in info: BinaryInfo) throws -> Self {
+        if supportsEditing, info.decompilers.contains(self) { return self }
+        if info.decompilers.contains(.r2ghidra) { return .r2ghidra }
+        if info.decompilers.contains(.kuna) { return .kuna }
+        throw TypeIssue("Member references require r2ghidra or Kuna. Install one and reopen the file.")
+    }
+
     var unavailableMessage: String {
         if self == .kuna {
             return "Install the Kuna CLI on PATH or set ADI_KUNA to its absolute executable path, then reopen the file."
@@ -77,7 +86,7 @@ struct DecompilerBackend: Hashable, Sendable {
             case "r2ghidra": .r2ghidra
             case "kuna": .kuna
             case let name?: Self(command: name) ?? .pdc
-            case nil: .pdc
+            case nil: .r2ghidra
             }
         }
         set {

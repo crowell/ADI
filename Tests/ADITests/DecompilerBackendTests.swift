@@ -2,6 +2,25 @@ import XCTest
 @testable import ADI
 
 final class DecompilerBackendTests: XCTestCase {
+    func testDefaultDecompilerAndMemberLookupRespectExplicitPreferences() throws {
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey: "decompilerBackend")
+        defer { defaults.set(saved, forKey: "decompilerBackend") }
+        defaults.removeObject(forKey: "decompilerBackend")
+        var info = BinaryInfo(format: "ELF", arch: "arm", bits: 64, entry: 0, functions: [],
+                              sections: [], imports: [], exports: [], symbols: [], decompilers: [.pdc])
+        XCTAssertEqual(DecompilerBackend.selected(for: info), .pdc)
+        XCTAssertThrowsError(try DecompilerBackend.pdc.memberBackend(in: info))
+        info.decompilers.insert(.kuna)
+        XCTAssertEqual(try DecompilerBackend.pdc.memberBackend(in: info), .kuna)
+        info.decompilers.insert(.r2ghidra)
+        XCTAssertEqual(DecompilerBackend.selected(for: info), .r2ghidra)
+        XCTAssertEqual(try DecompilerBackend.kuna.memberBackend(in: info), .kuna)
+        DecompilerBackend.preferred = .pdc
+        XCTAssertEqual(try DecompilerBackend.pdc.memberBackend(in: info), .r2ghidra)
+        XCTAssertEqual(DecompilerBackend.selected(for: info), .pdc)
+    }
+
     func testDiscoveryIncludesRegisteredAndOlderPlugins() throws {
         let found = DecompilerBackend.discover(["pdc", "pd:c", "pdd", "pd:w", "pd:r", "a:sla.dec", "bad name"]) {
             switch $0 {

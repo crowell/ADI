@@ -834,6 +834,36 @@ final class EngineTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalTypesMemberSearchAndJumpWithPDCSelected() async throws {
+        let preference = DecompilerBackend.preferred
+        let model = Workspace()
+        defer {
+            model.closeFile()
+            DecompilerBackend.preferred = preference
+        }
+        let (_, read, _, _) = try await prepareMemberFixture(model)
+        model.show(.types)
+        model.selectDecompiler(.pdc)
+        for _ in 0..<500 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        model.selectedTypeMember = key
+        model.perform(.xrefs)
+        XCTAssertEqual(model.dialog, .memberReferences(key))
+        var results = MemberResults()
+        try await model.searchMembers(key) { results = $0 }
+        XCTAssertEqual(model.decompiler, .pdc)
+        let hit = try XCTUnwrap(results.hits.first { $0.function.address == read.address })
+        model.dialog = nil
+        model.jumpToMember(key, hit: hit)
+        for _ in 0..<500 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.tab, .pseudo)
+        XCTAssertEqual(model.decompiler, .r2ghidra)
+        XCTAssertEqual(model.selectedMember, key)
+        XCTAssertEqual(model.selectedReference, hit.reference)
+        XCTAssertEqual(DecompilerBackend.preferred, .pdc)
+    }
+
+    @MainActor
     func testLocalTypesFieldEditsRefreshBothCodePanesAndPersist() async throws {
         let preference = DecompilerBackend.preferred
         let model = Workspace()

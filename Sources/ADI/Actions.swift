@@ -169,13 +169,13 @@ extension Workspace {
                 presentTypeDialog(.function(owner), source: owner.displaySignature)
             }
         case .breakpoint:
-            toggleBreakpoint(target)
+            toggleBreakpoint(value ?? instructionAddress)
         case .rename:
             guard let (kind, address) = renameTarget(at: value) else { NSSound.beep(); return }
             dialogAddress = address
             dialog = kind
         case .comment:
-            dialogAddress = target
+            dialogAddress = value ?? (tab == .disassembly ? instructionAddress : address)
             dialog = .comment
         case .xrefs:
             if value == nil, let member = selectedAssemblyMember {

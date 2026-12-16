@@ -104,10 +104,9 @@ struct HexView: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture { (point: CGPoint) in
-                if let site = grid.address(at: point) { select(HexSelection(anchor: site, cursor: site)) }
-            }
-            .simultaneousGesture(DragGesture(minimumDistance: 2)
+            // A separate tap recognizer would collapse a drag between
+            // neighboring ASCII cells shorter than Qt's tap threshold.
+            .gesture(DragGesture(minimumDistance: 0)
                 .updating($drag) { value, state, _ in
                     state = grid.selection(from: value.startLocation, to: value.location)
                 }

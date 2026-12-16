@@ -87,7 +87,7 @@ swift --version
 pkg-config --modversion Qt6Widgets libcrypto
 ```
 
-ADI uses radare2’s built-in `pdc` for pseudocode. If you already have radare2 and do not need r2ghidra, skip to [Build and launch](#build-and-launch). For r2ghidra with [radare2 6.2.6](https://github.com/radareorg/radare2/releases/tag/6.2.6), install its matching plugin from the same user account that will run ADI.
+ADI prefers r2ghidra when installed and can use radare2’s built-in `pdc` without plugins. If you already have radare2 and do not need r2ghidra, skip to [Build and launch](#build-and-launch). For r2ghidra with [radare2 6.2.6](https://github.com/radareorg/radare2/releases/tag/6.2.6), install its matching plugin from the same user account that will run ADI.
 
 ```sh
 r2pm -U

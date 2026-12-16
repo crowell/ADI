@@ -21,6 +21,35 @@ final class AddressScaleTests: XCTestCase {
         XCTAssertEqual(scale.destination(1, in: info, from: .pseudo), Location(address: 0x8006, tab: .hex))
     }
 
+    @MainActor
+    func testFoldedInstructionActionsKeepTheNavigationByte() async {
+        let line = Instruction(address: 0x1000, bytes: "0100009001000091", opcode: "adrl x1, data",
+                               type: "adrl", comment: "")
+        #if os(macOS)
+        let model = Workspace()
+        defer { model.closeFile() }
+        model.graphEnabled = false
+        #else
+        let model = LinuxWorkspace()
+        defer { model.close() }
+        model.graph = false
+        #endif
+        model.info = info
+        model.instructions = [line]
+        model.address = 0x1002
+        XCTAssertEqual(model.instructionAddress, 0x1000)
+        model.address = 0x1007
+        XCTAssertEqual(model.instructionAddress, 0x1004)
+        #if os(macOS)
+        model.perform(.comment)
+        XCTAssertEqual(model.dialogAddress, 0x1004)
+        #else
+        model.toggleBreakpoint()
+        XCTAssertEqual(model.debugger.breakpoints, [0x1004])
+        #endif
+        XCTAssertEqual(model.address, 0x1007)
+    }
+
     func testSectionBoundarySurvivesFractionalRounding() throws {
         let scale = AddressScale(info: info)
         // 15 / 22 * 22 lands just below 15 in binary floating point.

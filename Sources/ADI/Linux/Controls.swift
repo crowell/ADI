@@ -32,7 +32,7 @@ struct Toolbar: View {
                 action("Xrefs", "Cross references (X)") { model.xrefs() }
                 action("Name", "Rename (N)") { model.rename() }
                 action("Type", "Set type (Y)") { model.setType() }
-                action(";", "Edit comment (;)") { model.prompt(.comment, model.database?.comments[model.address] ?? "") }
+                action(";", "Edit comment (;)") { model.editComment() }
                 Divider().frame(height: 21)
                 action(model.tab == .disassembly && model.useGraph ? "Text" : "Graph", "Change disassembly view (Space)") {
                     if model.tab != .disassembly { model.graph = true; model.display(.disassembly) }
@@ -196,7 +196,7 @@ struct DebugInspector: View {
                     Button("Into") { debug.stepInto() }
                     Button("Over") { debug.stepOver() }
                     Button("Out") { debug.stepOut() }
-                    Button("Run to") { debug.runTo(model.address) }
+                    Button("Run to") { debug.runTo(model.instructionAddress) }
                 }
             }.buttonStyle(.plain).foregroundStyle(Ink.blue).font(.system(size: 13, weight: .semibold))
             ScrollView {

@@ -289,9 +289,7 @@ final class Workspace {
 
     /// Debugger commands use the actual word. The two words share one screen row.
     var instructionAddress: UInt64 {
-        guard let line = line(at: address) else { return address }
-        if let second = line.secondAddress, address >= second { return second }
-        return line.address
+        line(at: address)?.instructionAddress(containing: address) ?? address
     }
 
     func displayAddress(_ value: UInt64) -> UInt64 { line(at: value)?.address ?? value }
@@ -409,7 +407,7 @@ final class Workspace {
 
     func searchMembers(_ key: MemberKey, update: (MemberResults) -> Void) async throws {
         guard let info else { throw CancellationError() }
-        let index = memberIndex, backend = decompiler
+        let index = memberIndex, backend = try decompiler.memberBackend(in: info)
         let owners = try await engine.memberOwners(for: key.owner)
         let functions = backend == .kuna ? info.functions.filter { !$0.isImport } : info.functions
         try await index.search(key, in: functions, owners: owners, load: { [engine] function in
@@ -422,8 +420,10 @@ final class Workspace {
 
     func jumpToMember(_ key: MemberKey, hit: PseudocodeHit) {
         let start = hit.function.address
-        guard info?.function(at: start) == hit.function else { return }
-        let destination = hit.reference.address.flatMap { info?.function(at: $0)?.address == start ? $0 : nil } ?? start
+        guard let info, info.function(at: start) == hit.function,
+              let backend = try? decompiler.memberBackend(in: info) else { return }
+        if backend != decompiler { selectDecompiler(backend, remember: false) }
+        let destination = hit.reference.address.flatMap { info.function(at: $0)?.address == start ? $0 : nil } ?? start
         search = ""
         navigate(to: destination, in: .pseudo)
         pendingMemberJump = (start, VariableJump(reference: hit.reference, member: hit.member ?? key))
@@ -479,18 +479,18 @@ final class Workspace {
         }
     }
 
-    func selectDecompiler(_ backend: DecompilerBackend) {
+    func selectDecompiler(_ backend: DecompilerBackend, remember: Bool = true) {
         guard active, let info, dialog == nil, typeDialog == nil, structDialog == nil else { return }
         guard info.decompilers.contains(backend) else {
             docking.bringMainForward()
             failure = backend.unavailableMessage
             return
         }
-        DecompilerBackend.preferred = backend
+        if remember { DecompilerBackend.preferred = backend }
         guard backend != decompiler else { return }
         decompiler = backend
         memberIndex = MemberIndex()
-        log(backend.status(in: info))
+        log(remember ? backend.status(in: info) : "Using \(backend.title) to show member references.")
         cancelRender(.pseudo)
         displayed[.pseudo] = nil
         viewErrors[.pseudo] = nil

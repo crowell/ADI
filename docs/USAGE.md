@@ -10,11 +10,13 @@ Press **⌘S** on macOS or **Ctrl+S** on Linux and Windows to save a native `.rp
 
 Keep the original binary in place. ADI supports RPRJ versions 5 and 6 with one local binary. The first export from a binary or ADI database runs analysis again in a project session. Reopening an existing project loads its saved analysis directly, including function names, comments, types and breakpoints. ADI stores its display annotations in the same project. Subsequent edits automatically update the open project.
 
+If you edit a struct in radare2, reopen the project in ADI to pick up the new layout. ADI preserves breakpoint commands and conditions in the project file without running them. Removing a breakpoint also removes its saved actions.
+
 To save a separate `.adi` database, choose **File → Save ADI Database As** (**⇧⌘S**) on macOS. On Linux and Windows, use **Ctrl+S** and change the extension to `.adi`. This format keeps ADI annotations and reruns analysis when opened.
 
 ## Choose a decompiler
 
-Open a binary and press **F5**. ADI starts with radare2’s built-in `pdc`, which works without plugins. Click the decompiler name at the bottom right to switch in place. On macOS you can also use **Options → Decompiler**.
+Open a binary and press **F5**. On first use, ADI selects r2ghidra if installed. Otherwise it uses radare2’s built-in `pdc`. Click the decompiler name at the bottom right to switch in place. On macOS you can also use **Options → Decompiler**.
 
 The menu includes decompilers that radare2 reports, such as **r2ghidra** (`pdg`), **r2dec** (`pdd`), **r2dq** (`pdq`) and **r2zword** (`pdw`). Reopen the file after installing a plugin. [Kuna](../BUILDING.md#optional-kuna-decompiler) runs separately on the local binary. ADI remembers your choice. If the preferred decompiler is missing or a radare2 plugin returns no code, ADI falls back to `pdc` without changing that preference.
 
@@ -163,7 +165,7 @@ Click a variable in pseudocode and press **X**. The list includes the declaratio
 
 In `arg1->digitCount`, press **X** on `digitCount` to find uses of that member across all analyzed functions. The results show the owning type, function, line, address and access kind. **Reads** and **Writes** both include read/write operations. **All** also includes address-taking. Two uses on the same line are separate jump targets. Pressing **X** on `arg1` still lists that variable's references within the current function.
 
-You can also start in **Local Types**. Select a struct or union, click a member in its layout, then press **X** or double-click the member.
+You can also start in **Local Types**. Select a struct or union, click a member in its layout, then press **X**. If your selected decompiler lacks field information, ADI uses r2ghidra or Kuna for the search. Jumping to a result shows that decompiler’s pseudocode and keeps your saved preference for the next session.
 
 The first lookup decompiles functions as needed. Jump to a result or cancel at any time. Subsequent searches reuse the index until you switch decompilers, edit the analysis or change files. Results include accesses that the selected decompiler can associate with a named type and member. Identical field names on unrelated types stay separate. For untyped pointers that still show raw offsets, assign the struct with **Y** in those functions and repeat the search.
 

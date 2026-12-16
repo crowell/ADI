@@ -1,7 +1,7 @@
 <p align="center"><img src="App/ADI.png" alt="ADI logo" width="96"></p>
 <h1 align="center">ADI</h1>
 
-ADI uses radare2 for disassembly and its built-in `pdc` for pseudocode. [Choose a decompiler](docs/USAGE.md#choose-a-decompiler) in the status bar to use installed radare2 plugins or Kuna. It runs on macOS with SwiftUI and on Linux and Windows x64 with [QtSwiftUI](https://github.com/crowell/QtSwiftUI).
+ADI uses radare2 for disassembly and defaults to r2ghidra when installed. The built-in `pdc` works without plugins. [Choose a decompiler](docs/USAGE.md#choose-a-decompiler) in the status bar to switch to Kuna or another radare2 plugin. ADI runs on macOS with SwiftUI and on Linux and Windows x64 with [QtSwiftUI](https://github.com/crowell/QtSwiftUI).
 
 With r2ghidra or [Kuna](BUILDING.md#optional-kuna-decompiler), press **N** to rename a local, argument or struct field, **Y** to change its type or [edit a called function’s prototype](docs/USAGE.md#edit-a-function-prototype), and **X** to find references. You can also [edit fields in ADI View and Local Types](docs/USAGE.md#change-a-field-type). ADI saves local edits per decompiler and shares struct definitions and function prototypes between them.
 

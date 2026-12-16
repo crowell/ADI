@@ -526,7 +526,7 @@ struct Desktop: View {
         case "n": model.rename()
         case "x": model.xrefs()
         case "y": model.setType()
-        case ";": model.prompt(.comment, model.database?.comments[model.address] ?? "")
+        case ";": model.editComment()
         case "\u{f705}": model.toggleBreakpoint()
         case "\u{f708}": model.display(.pseudo)
         case "\u{f70a}": model.debugger.stepInto()
