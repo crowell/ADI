@@ -1,0 +1,22 @@
+name: Linux
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Linux (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build ADI and its tests with radare2 and r2ghidra
+        run: docker build --target test -t adi:test .
+      - name: Run unit tests and exercise the desktop under Xvfb
+        run: docker run --rm --network none adi:test

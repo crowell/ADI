@@ -1,0 +1,20 @@
+name: macOS
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version && swift --version
+      - name: Build and verify the macOS app
+        run: |
+          make app
+          codesign --verify --deep --strict --verbose=2 dist/ADI.app
+      - name: Run tests with pinned radare2 and r2ghidra
+        run: sh .github/scripts/test-macos.sh

@@ -47,6 +47,8 @@ ADI_TEST_DEBUGGER=1 make test
 
 The last command also launches the test fixture under LLDB. For a quick Swift-only build without the icon and sample, run `swift build`.
 
+The [macOS workflow](.github/workflows/macos.yml) builds and verifies the signed app bundle on Apple silicon. To repeat its tests on macOS 26, run `sh .github/scripts/test-macos.sh`. The script verifies and extracts radare2 and r2ghidra 6.2.6 into a temporary directory and removes it after testing.
+
 ### Optional native plugin
 
 The standard build uses your installed r2ghidra. It can update function arguments and save temporary type overrides. For a second decompilation pass that propagates register-only temporary types, build ADI’s [optional plugin](Native/README.md). This requires Python 3 and a compatible, already built r2ghidra source tree with its object files intact.
@@ -140,6 +142,13 @@ Press **Space** to switch between graph and text, or **F5** for pseudocode. To r
 - If ADI cannot find radare2, set `ADI_R2` to the absolute path of the `r2` executable. For missing pseudocode, check `r2 -Nq -c 'pdg?' /bin/true` and reinstall r2ghidra with the `r2pm` from the same radare2 installation.
 - For debugging, check `command -v lldb-dap` in the shell that launches ADI. **F9** asks before starting a local ELF executable under LLDB. Only run programs you trust.
 - Run `swift test` for the Linux suite. Use `ADI_TEST_DEBUGGER=1 swift test` to include the LLDB test on a locally compiled sample.
+
+The [Linux workflow](.github/workflows/linux.yml) runs on x86-64 and ARM64. To repeat the unit tests and the Xvfb desktop checks for decompilation, docking and layout restoration on your architecture, run
+
+~~~sh
+docker build --target test -t adi:test .
+docker run --rm --network none adi:test
+~~~
 
 ## Build the Windows app
 
