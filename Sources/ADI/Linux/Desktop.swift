@@ -3,9 +3,16 @@ import Foundation
 
 @main
 struct LinuxADI: App {
+    @State private var model = LinuxWorkspace()
+
     var body: some Scene {
-        WindowGroup("ADI") { Desktop() }
+        Window("ADI", id: "main") { Desktop(model: model, floating: nil) }
             .defaultSize(width: 1320, height: 818)
+        WindowGroup("ADI", id: "panel", for: Subview.self) { panel in
+            if let view = panel.wrappedValue { Desktop(model: model, floating: view) }
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .defaultSize(width: 810, height: 570)
     }
 }
 
@@ -21,48 +28,24 @@ enum Ink {
 }
 
 struct Desktop: View {
-    @State private var model = LinuxWorkspace()
+    let model: LinuxWorkspace
+    let floating: Subview?
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+    @State private var preview: TabDrop?
     @FocusState private var filterFocus: Bool
-    @FocusState private var tableFocus: Bool
+    @FocusState private var tableFocus: Subview?
     @FocusState private var consoleFocus: Bool
-    @FocusState private var codeFocus: Bool
+    @FocusState private var codeFocus: Subview?
 
     var body: some View {
-        @Bindable var workspace = model
         VStack(spacing: 0) {
-            Toolbar(model: model)
-            if let info = model.info {
-                NavigationBand(model: model, info: info)
-                Divider()
-                HStack(spacing: 0) {
-                    sidebar(info)
-                    Divider()
-                    VStack(spacing: 0) {
-                        tabs
-                        Divider()
-                        inspector(info)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .background(Color.white).clipped()
-                            .focusable().focused($codeFocus)
-                            .onChange(of: model.loading, initial: true) { _, busy in
-                                if !busy && !model.tab.isTable { codeFocus = true }
-                            }
-                            .onChange(of: model.operand) { _, _ in codeFocus = true }
-                            .onChange(of: model.reference) { _, _ in codeFocus = true }
-                            .onChange(of: model.edit == nil && model.resultTitle.isEmpty) { _, ready in
-                                if ready { codeFocus = true }
-                            }
-                        Divider()
-                        status
-                    }
-                    if model.debugger.active {
-                        Divider()
-                        DebugInspector(model: model).frame(width: 295)
-                    }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                if model.outputVisible { output }
+            if let floating {
+                header(floating)
+                pane(floating)
+                status
             } else {
-                start
+                mainWindow
             }
             if !model.error.isEmpty {
                 HStack {
@@ -73,7 +56,8 @@ struct Desktop: View {
             }
         }
         .font(.system(size: 13)).foregroundStyle(Ink.dark)
-        .frame(minWidth: 960, maxWidth: .infinity, minHeight: 590, maxHeight: .infinity)
+        .frame(minWidth: floating == nil ? 960 : 360, maxWidth: .infinity,
+               minHeight: floating == nil ? 590 : 210, maxHeight: .infinity)
         .background(Ink.light)
         .disabled(model.opening != nil || model.edit != nil || !model.resultTitle.isEmpty)
         .overlay {
@@ -84,11 +68,8 @@ struct Desktop: View {
                 }.padding(28).background(Color.white)
             }
         }
-        .fileImporter(isPresented: $workspace.choosing, allowedContentTypes: [.data]) { result in
-            do { model.open(try result.get()) } catch { model.error = error.localizedDescription }
-        }
         .overlay {
-            if model.edit != nil || !model.resultTitle.isEmpty {
+            if ownsSelection && (model.edit != nil || !model.resultTitle.isEmpty) {
                 ZStack {
                     Color.black.opacity(0.24)
                     Editor(model: model).background(Color.white)
@@ -96,8 +77,50 @@ struct Desktop: View {
             }
         }
         .onKeyPress(phases: .down) { key in handle(key) }
-        .onAppear { model.start() }
-        .onDisappear { model.close() }
+        .onAppear { if floating == nil { model.start() } }
+        .onDisappear {
+            if let floating {
+                if model.layout.floating.contains(floating) { model.place(floating, at: nil) }
+            } else {
+                let panels = model.layout.floating
+                model.layout = TabLayout()
+                for panel in panels { dismissWindow(id: "panel", value: panel) }
+                model.close()
+            }
+        }
+    }
+
+    private var ownsSelection: Bool {
+        if let floating { return model.tab == floating }
+        return !model.layout.floating.contains(model.tab)
+    }
+
+    private var mainWindow: some View {
+        @Bindable var workspace = model
+        return VStack(spacing: 0) {
+            Toolbar(model: model)
+            if let info = model.info {
+                NavigationBand(model: model, info: info)
+                Divider()
+                HStack(spacing: 0) {
+                    sidebar(info)
+                    Divider()
+                    VStack(spacing: 0) {
+                        surface
+                        Divider()
+                        status
+                    }
+                    if model.debugger.active {
+                        Divider()
+                        DebugInspector(model: model).frame(width: 295)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if model.outputVisible { output }
+            } else { start }
+        }
+        .fileImporter(isPresented: $workspace.choosing, allowedContentTypes: [.data]) { result in
+            do { model.open(try result.get()) } catch { model.error = error.localizedDescription }
+        }
     }
 
     private var start: some View {
@@ -139,7 +162,7 @@ struct Desktop: View {
                     if let next { reader.scrollTo(next) }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if model.tab == .disassembly && model.useGraph && !model.blocks.isEmpty {
+            if model.layout.visible.contains(.disassembly) && model.useGraph && !model.blocks.isEmpty {
                 Divider()
                 Overview(model: model)
             }
@@ -162,35 +185,102 @@ struct Desktop: View {
         }.buttonStyle(.plain)
     }
 
-    private var tabs: some View {
-        HStack(spacing: 0) {
-            ForEach(Subview.allCases) { item in
-                Button { model.display(item) } label: {
-                    Text(item.rawValue).font(.system(size: 12, weight: item == model.tab ? .semibold : .regular))
-                        .lineLimit(1).frame(maxWidth: .infinity, minHeight: 32)
-                        .foregroundStyle(item == model.tab ? Color.white : Ink.dark)
-                        .background(item == model.tab ? Ink.blue : Color.white)
-                }.buttonStyle(.plain)
-                Divider().frame(height: 32)
+    private var surface: some View {
+        GeometryReader { proxy in
+            VStack(spacing: 0) {
+                LinuxTabStrip(items: model.layout.main, current: model.layout.primary, height: proxy.size.height,
+                              select: model.display, dropped: move, preview: { preview = $0 })
+                Divider()
+                SplitSurface(side: model.layout.side, split: model.layout.secondary != nil) {
+                    pane(model.layout.primary)
+                } secondary: {
+                    if let secondary = model.layout.secondary {
+                        VStack(spacing: 0) {
+                            header(secondary)
+                                .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("workspace"))
+                                    .onChanged { drag in
+                                        preview = TabDrop.target(at: drag.location, in: proxy.size, count: model.layout.main.count)
+                                    }
+                                    .onEnded { drag in
+                                        preview = nil
+                                        move(secondary, TabDrop.target(at: drag.location, in: proxy.size, count: model.layout.main.count))
+                                    })
+                            pane(secondary)
+                        }
+                    }
+                }
+                .overlay { DockHint(drop: preview).allowsHitTesting(false) }
             }
-        }.frame(height: 32)
+            .coordinateSpace(name: "workspace")
+        }
     }
 
-    @ViewBuilder private func inspector(_ info: BinaryInfo) -> some View {
-        if model.loading {
-            Text("Loading \(model.tab.rawValue)…").padding()
-        } else if model.renderFailed {
-            Button("Reload \(model.tab.rawValue)") { model.render() }.padding()
-        } else {
-            switch model.tab {
+    private func move(_ view: Subview, _ drop: TabDrop) {
+        // Opening a Qt window can synchronously lay out every host. Finish
+        // delivering the pointer event before removing its source pane.
+        Task { @MainActor in
+            guard model.active else { return }
+            model.place(view, at: drop)
+            if model.layout.floating.contains(view) { openWindow(id: "panel", value: view) }
+            else if floating != nil { dismissWindow() }
+        }
+    }
+
+    private func header(_ view: Subview) -> some View {
+        HStack(spacing: 12) {
+            Text(view.rawValue).font(.system(size: 13, weight: .semibold))
+                .onTapGesture { model.activate(view) }
+            Spacer()
+            if floating == nil {
+                Button("Float") { move(view, .floating) }
+            } else {
+                Button("Left") { move(view, .left) }
+                Button("Right") { move(view, .right) }
+                Button("Bottom") { move(view, .bottom) }
+            }
+            Button("Dock") {
+                model.place(view, at: nil)
+                if floating != nil { dismissWindow() }
+            }
+        }
+        .padding(.horizontal, 8).frame(height: 32).background(Ink.bar)
+    }
+
+    private func pane(_ view: Subview) -> some View {
+        inspector(view)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color.white).clipped()
+            .focusable().focused($codeFocus, equals: view)
+            .onChange(of: model.loadingViews.contains(view), initial: true) { _, busy in
+                if !busy && model.tab == view && !view.isTable { codeFocus = view }
+            }
+            .onChange(of: model.operand) { _, _ in if model.tab == view { codeFocus = view } }
+            .onChange(of: model.reference) { _, _ in if model.tab == view { codeFocus = view } }
+            .onChange(of: model.edit == nil && model.resultTitle.isEmpty) { _, ready in
+                if ready && model.tab == view { codeFocus = view }
+            }
+            .id(view)
+    }
+
+    @ViewBuilder private func inspector(_ view: Subview) -> some View {
+        if model.loadingViews.contains(view) {
+            Text("Loading \(view.rawValue)…").padding()
+        } else if let message = model.failedViews[view] {
+            VStack(alignment: .leading) {
+                Text(message)
+                Button("Reload \(view.rawValue)") { model.render() }
+            }.padding()
+        } else if let info = model.info {
+            switch view {
             case .disassembly:
                 LinuxDisassembly(blocks: model.blocks, instructions: model.instructions, function: model.function,
                     graph: model.useGraph, arm: info.isARM, address: model.address, selectedOperand: model.operand,
-                    zoom: model.zoom, select: model.select, follow: model.follow, breakpoints: model.debugger.breakpoints,
+                    zoom: model.zoom, select: { model.select($0, $1, in: .disassembly) },
+                    follow: model.follow, breakpoints: model.debugger.breakpoints,
                     programCounter: model.debugger.pc)
             case .pseudo: Pseudocode(model: model)
             case .hex: HexView(model: model)
-            default: TableView(model: model, focus: $tableFocus)
+            default: TableView(model: model, view: view, focus: $tableFocus)
             }
         }
     }
@@ -244,6 +334,8 @@ struct Desktop: View {
 
     private func handle(_ event: KeyPress) -> KeyPress.Result {
         guard model.active, !model.choosing, model.edit == nil, model.resultTitle.isEmpty else { return .ignored }
+        if let floating { model.activate(floating) }
+        else if !ownsSelection { model.activate(model.layout.primary) }
         let key = event.key
         if event.modifiers.contains(.control) {
             switch key {
@@ -256,12 +348,12 @@ struct Desktop: View {
             }
             return .handled
         }
-        if filterFocus || consoleFocus || tableFocus {
+        if filterFocus || consoleFocus || tableFocus != nil {
             guard key == .escape else { return .ignored }
             filterFocus = false
             consoleFocus = false
-            tableFocus = false
-            codeFocus = true
+            tableFocus = nil
+            codeFocus = model.tab
             return .handled
         }
         guard !model.loading, !model.renderFailed else { return .ignored }

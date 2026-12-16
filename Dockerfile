@@ -78,24 +78,26 @@ CMD ["sh", "-c", "swift test --skip-build && sh Docker/test-ui.sh"]
 FROM source AS build
 RUN swift build -j 4 -c release --product ADI && cp .build/release/ADI /opt/adi/bin/ADI
 
-FROM toolchain AS desktop
+FROM toolchain AS runtime
 RUN useradd --create-home --uid 10001 adi
 COPY --from=r2 /opt/adi-r2 /opt/adi-r2
-COPY --from=build /opt/adi /opt/adi
 ENV ADI_R2=/opt/adi-r2/bin/r2 ADI_SAMPLE=/opt/adi/bin/WordCount QT_QPA_PLATFORM=xcb
 USER adi
 WORKDIR /home/adi
+
+FROM runtime AS desktop
+COPY --from=build /opt/adi /opt/adi
 ENTRYPOINT ["/opt/adi/bin/ADI"]
 CMD ["--sample"]
 
 # Browser access via a host loopback port. Only the proxy listens outside the container.
-FROM desktop AS browser
+FROM runtime AS browser
 USER root
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     novnc websockify x11vnc openbox tini && rm -rf /var/lib/apt/lists/*
 COPY --chmod=755 Docker/desktop.sh /opt/adi/bin/desktop
+COPY --from=build /opt/adi /opt/adi
 USER adi
-ENV QT_QPA_PLATFORM=xcb
 EXPOSE 6080
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "xvfb-run", "-a", "-s", "-screen 0 1440x900x24 -nolisten tcp", "/opt/adi/bin/desktop"]
 CMD ["--sample"]

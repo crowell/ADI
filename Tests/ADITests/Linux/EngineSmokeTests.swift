@@ -90,7 +90,7 @@ final class LinuxEngineSmokeTests: XCTestCase {
         defer { workspace.close() }
         func waitForDesktop() async throws {
             for _ in 0..<500 {
-                if workspace.opening == nil && !workspace.loading && !workspace.saving {
+                if workspace.opening == nil && workspace.loadingViews.isEmpty && !workspace.saving {
                     XCTAssertEqual(workspace.error, "")
                     XCTAssertEqual(workspace.editError, "")
                     return
@@ -124,14 +124,19 @@ final class LinuxEngineSmokeTests: XCTestCase {
         workspace.select(PseudocodeSelection(function: unknown), at: site)
         workspace.rename()
         XCTAssertNil(workspace.edit, "An unresolved call must not rename its caller")
-        workspace.display(.strings)
+        workspace.display(.disassembly)
+        workspace.place(.strings, at: .right)
         try await waitForDesktop()
-        let help = try XCTUnwrap(workspace.rows.first { $0.name == "--help" })
-        workspace.select(help.address, AssemblyToken(text: try XCTUnwrap(help.label), target: help.address))
+        let help = try XCTUnwrap(workspace.tables[.strings]?.first { $0.name == "--help" })
+        workspace.select(help.address, AssemblyToken(text: try XCTUnwrap(help.label), target: help.address), in: .strings)
+        XCTAssertFalse(workspace.loading)
+        XCTAssertEqual(workspace.loadingViews, [.disassembly])
         workspace.xrefs()
         await workspace.searchTask?.value
         XCTAssertTrue(workspace.hits.contains { workspace.info?.function(at: $0.address)?.address == entry })
         workspace.dismiss()
+        workspace.place(.strings, at: nil)
+        try await waitForDesktop()
 
         // Write to an explicit document inside this test's private directory.
         let file = binary.appendingPathExtension("adi")

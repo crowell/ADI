@@ -66,11 +66,13 @@ Use Docker with Compose and BuildKit. From this branch, run
 docker compose up --build
 ```
 
-Open the [local desktop](http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale) and enter the session password printed in the terminal. A fresh password is generated on each start. To find it again, run `docker compose logs --tail=100 adi | grep 'session password' | tail -1`. Keep the port on loopback. The browser connection uses unencrypted noVNC.
+Open the [local desktop](http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale) and enter the session password printed in the terminal. A fresh password is generated on each start. To find it again, run `docker compose logs adi | grep 'session password' | tail -1`. Keep the port on loopback. The browser connection uses unencrypted noVNC.
 
 The desktop runs inside Linux as an unprivileged user. [QtSwiftUI](https://github.com/crowell/QtSwiftUI) renders ADI with Qt 6. The image includes Swift 6.2, LLDB, radare2 and r2ghidra 6.2.6, and a native ELF build of [WordCount](Examples/WordCount.c). The Dockerfile selects the backend for ARM64 or x86-64 and checks the downloads against SHA-256 digests.
 
-![WordCount control-flow graph in ADI on Linux](docs/linux.png)
+![WordCount graph and pseudocode docked side by side on Linux](docs/linux.png)
+
+Drag a tab along the strip to reorder it. Drop it at the left, right or bottom edge of the analysis area to split the view, then drag the divider to resize. Dropping in the middle opens a separate Qt window. You can also right-click a tab for placement options. Click **Dock** or close a floating window to return it to its tab slot.
 
 Press **Space** to switch between graph and text, or **F5** for pseudocode. Click an operand and press **X** for references, **N** to rename or **Y** to set its type. If your browser captures a shortcut, use the toolbar or the **Pseudocode-A** tab. **F9** asks for confirmation before launching an executable under LLDB. Only debug programs you trust.
 
@@ -91,7 +93,7 @@ docker build --target test -t adi:test .
 docker run --rm --network none -e ADI_TEST_DEBUGGER=1 adi:test
 ```
 
-This runs Swift tests, a local LLDB session on WordCount and a Qt keyboard test under Xvfb. Omit `-e ADI_TEST_DEBUGGER=1` to skip launching the debugger.
+This runs Swift tests, a local LLDB session on WordCount and Qt keyboard and docking tests under Xvfb. Omit `-e ADI_TEST_DEBUGGER=1` to skip launching the debugger.
 
 ### Native Linux development
 
@@ -105,4 +107,4 @@ swift run ADI --sample
 
 SwiftPM fetches the pinned QtSwiftUI revision on Linux only. Docker also pins transitive Swift packages in [Docker/Package.resolved](Docker/Package.resolved).
 
-The Linux desktop uses a fixed pane layout and edits local types as C declarations. Detachable docks, the graphical struct builder and the optional second decompilation pass for register-only temporaries are currently macOS features. LLDB on Linux expects a compatible local ELF executable.
+Linux supports one split alongside the main tab strip and multiple floating analysis windows. The Functions and Output panes stay in the main window. Edit local types as C declarations. The graphical struct builder and optional second decompilation pass for register-only temporaries are currently macOS features. LLDB on Linux expects a compatible local ELF executable.

@@ -12,7 +12,8 @@ final class LinuxWorkspace {
     var engine = R2Engine()
     let debugger = DebugSession()
     var address: UInt64 = 0
-    var tab = Subview.disassembly
+    private(set) var tab = Subview.disassembly
+    var layout = TabLayout()
     var graph = true
     var zoom: CGFloat = 1
     var history = NavigationHistory()
@@ -26,17 +27,18 @@ final class LinuxWorkspace {
     var selectedCall: VariableReference?
     var callee: UInt64? { selectedCall.flatMap { info?.functionTarget($0)?.address } }
     var stringTable: [SymbolRow]?
-    var rows: [SymbolRow] = []
+    var tables = [Subview: [SymbolRow]]()
     var types: [TypeInfo] = []
     var bytes: [UInt8] = []
     var hexBase: UInt64 = 0
     var logs = [String]()
     var functionFilter = ""
-    var filter = ""
     var command = ""
     var opening: String?
-    var loading = false
-    var renderFailed = false
+    var loadingViews = Set<Subview>()
+    var failedViews = [Subview: String]()
+    var loading: Bool { loadingViews.contains(tab) }
+    var renderFailed: Bool { failedViews[tab] != nil }
     var error = ""
     var choosing = false
     var outputVisible = true
@@ -125,6 +127,12 @@ final class LinuxWorkspace {
                 document = source
                 info = loaded
                 history = NavigationHistory()
+                tables = [:]
+                code = nil
+                blocks = []
+                instructions = []
+                bytes = []
+                types = []
                 stringTable = strings
                 memberIndex = MemberIndex()
                 command = ""
@@ -153,7 +161,24 @@ final class LinuxWorkspace {
         }
     }
 
-    func select(_ value: UInt64, _ token: AssemblyToken? = nil) {
+    func activate(_ view: Subview) {
+        layout.activate(view)
+        if tab != view {
+            tab = view
+            select(address)
+        }
+    }
+
+    func place(_ view: Subview, at drop: TabDrop?) {
+        if let drop { layout.place(view, at: drop) }
+        else { layout.dock(view) }
+        activate(view)
+        render()
+    }
+
+    func select(_ value: UInt64, _ token: AssemblyToken? = nil, in source: Subview? = nil) {
+        let previous = function?.address
+        if let source { activate(source) }
         searchTask?.cancel()
         address = value
         operand = token
@@ -161,10 +186,18 @@ final class LinuxWorkspace {
         reference = nil
         variable = nil
         selectedCall = nil
+        if let source, layout.visible.count > 1 {
+            let companions = layout.visible.subtracting([source])
+            let needsCode = previous != function?.address && !companions.isDisjoint(with: [.disassembly, .pseudo])
+            let needsHex = companions.contains(.hex) && (value < hexBase || value - hexBase >= UInt64(bytes.count))
+            // Preserve the originating pane's cursor, filter and scroll position
+            // while adjacent views catch up to the new address.
+            if needsCode || needsHex { render(keeping: source) }
+        }
     }
 
     func select(_ selection: PseudocodeSelection, at value: UInt64) {
-        select(value)
+        select(value, in: .pseudo)
         member = selection.member
         reference = selection.reference ?? selection.function
         variable = selection.variable
@@ -174,9 +207,8 @@ final class LinuxWorkspace {
     func navigate(_ value: UInt64, in view: Subview = .disassembly, record: Bool = true) {
         guard active else { return }
         if record { history.visit(from: location, to: Location(address: value, tab: view)) }
-        filter = ""
+        activate(view)
         select(value)
-        tab = view
         render()
     }
 
@@ -199,67 +231,76 @@ final class LinuxWorkspace {
         display(.disassembly)
     }
 
-    func render() {
+    func render(keeping source: Subview? = nil) {
         guard let info else { return }
         renderTask?.cancel()
-        loading = true
-        renderFailed = false
+        let visible = layout.visible
+        let views = ([tab] + Subview.allCases.filter { $0 != tab && visible.contains($0) })
+            .filter { $0 != source }
+        loadingViews = Set(views)
+        failedViews = [:]
         error = ""
-        let site = address, start = function?.address, view = tab, session = engine
+        let site = address, start = function?.address, session = engine
         renderTask = Task {
-            defer { if !Task.isCancelled { loading = false } }
-            do {
+            for view in views {
+                do {
+                    try Task.checkCancellation()
+                    try await load(view, info: info, site: site, start: start, session: session)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    failedViews[view] = error.localizedDescription
+                }
+                guard !Task.isCancelled else { return }
+                loadingViews.remove(view)
+            }
+        }
+    }
+
+    private func load(_ view: Subview, info: BinaryInfo, site: UInt64, start: UInt64?, session: R2Engine) async throws {
+        switch view {
+        case .disassembly:
+            var result = [BasicBlock]()
+            if useGraph, let start {
+                do { result = try await session.graph(at: start, combineAddresses: true) }
+                catch is CancellationError { return }
+                catch { log(error.localizedDescription) }
+            }
+            try Task.checkCancellation()
+            if result.isEmpty {
+                let lines = try await session.listing(at: site, combineAddresses: true)
                 try Task.checkCancellation()
-                switch view {
-                case .disassembly:
-                    var result = [BasicBlock]()
-                    if useGraph, let start {
-                        do { result = try await session.graph(at: start, combineAddresses: true) }
-                        catch is CancellationError { return }
-                        catch { log(error.localizedDescription) }
-                    }
-                    try Task.checkCancellation()
-                    if result.isEmpty {
-                        let lines = try await session.listing(at: site, combineAddresses: true)
-                        try Task.checkCancellation()
-                        if start != nil { graph = false }
-                        instructions = lines
-                    }
-                    blocks = result
-                case .pseudo:
-                    guard let start else { throw TypeIssue("Choose a function to decompile.") }
-                    let value = try await session.decompile(at: start)
-                    try Task.checkCancellation()
-                    code = value
-                case .hex:
-                    let base = max(info.mapping(at: site)?.lowerBound ?? 0, site & ~UInt64(15))
-                    let count = min(1023, (info.mapping(at: site)?.upperBound ?? site) - base) + 1
-                    let value = try await session.bytes(at: base, count: Int(count))
-                    try Task.checkCancellation()
-                    bytes = value
-                    hexBase = base
-                case .types:
-                    let list = try await session.types()
-                    try Task.checkCancellation()
-                    let names = database?.typeEdits?.localNames ?? []
-                    types = list.filter { names.contains($0.name) } + list.filter { !names.contains($0.name) }
-                case .strings:
-                    let list = try await session.strings()
-                    try Task.checkCancellation()
-                    stringTable = list
-                    rows = list
-                case .names: rows = info.symbols
-                case .imports: rows = info.imports
-                case .exports: rows = info.exports
-                case .sections:
-                    rows = info.sections.map { SymbolRow(address: $0.address, name: $0.name,
-                                                         detail: "\($0.permissions)   \($0.size) bytes") }
-                }
-            } catch {
-                if !Task.isCancelled {
-                    renderFailed = true
-                    self.error = error.localizedDescription
-                }
+                if start != nil { graph = false }
+                instructions = lines
+            }
+            blocks = result
+        case .pseudo:
+            guard let start else { throw TypeIssue("Choose a function to decompile.") }
+            let value = try await session.decompile(at: start)
+            try Task.checkCancellation()
+            code = value
+        case .hex:
+            let base = max(info.mapping(at: site)?.lowerBound ?? 0, site & ~UInt64(15))
+            let count = min(1023, (info.mapping(at: site)?.upperBound ?? site) - base) + 1
+            let value = try await session.bytes(at: base, count: Int(count))
+            try Task.checkCancellation()
+            bytes = value
+            hexBase = base
+        case .types:
+            let list = try await session.types()
+            try Task.checkCancellation()
+            let names = database?.typeEdits?.localNames ?? []
+            types = list.filter { names.contains($0.name) } + list.filter { !names.contains($0.name) }
+        case .strings:
+            let list = try await session.strings()
+            try Task.checkCancellation()
+            stringTable = list
+            tables[view] = list
+        case .names: tables[view] = info.symbols
+        case .imports: tables[view] = info.imports
+        case .exports: tables[view] = info.exports
+        case .sections:
+            tables[view] = info.sections.map {
+                SymbolRow(address: $0.address, name: $0.name, detail: "\($0.permissions)   \($0.size) bytes")
             }
         }
     }

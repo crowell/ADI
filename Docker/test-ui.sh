@@ -68,3 +68,29 @@ for _ in range(100):
     time.sleep(0.1)
 raise SystemExit("Comment was not saved for WordCount")
 PY
+
+# Drag pseudocode to the right edge. A real split renders both views.
+sleep 0.4
+: >"$home/requests"
+xdotool mousemove 440 102 mousedown 1 sleep 0.1 mousemove 850 205 sleep 0.1 \
+        mousemove 1230 365 sleep 0.2 mouseup 1
+wait_for_request "agfj @"
+wait_for_request "pdgj @"
+
+# Drag the split header to the center to detach it, then click Dock.
+xdotool mousemove 910 135 mousedown 1 sleep 0.1 mousemove 830 210 sleep 0.1 \
+        mousemove 765 315 sleep 0.2 mouseup 1
+window_count() {
+    for i in $(seq 1 50); do
+        if [ "$(xdotool search --onlyvisible --name '^ADI$' | wc -l)" -eq "$1" ]; then return; fi
+        sleep 0.1
+    done
+    echo "Expected $1 ADI windows" >&2
+    exit 1
+}
+window_count 2
+panel=$(xdotool search --onlyvisible --name '^ADI$' | grep -vx "$window")
+xdotool mousemove --window "$panel" 761 16 click 1
+window_count 1
+kill -0 "$app"
+echo "ADI UI passed: split, float, redock"

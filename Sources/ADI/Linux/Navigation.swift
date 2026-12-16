@@ -131,7 +131,7 @@ struct Overview: View {
                         let site = CGPoint(x: (point.x - offset.x) / scale, y: (point.y - offset.y) / scale)
                         guard let i = page.boxes.firstIndex(where: { $0.contains(site) }) else { return }
                         let block = page.input.blocks[i]
-                        model.select(block.instructions.first?.address ?? block.address)
+                        model.select(block.instructions.first?.address ?? block.address, in: .disassembly)
                     }
                 }
             }

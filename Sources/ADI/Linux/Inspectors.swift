@@ -77,7 +77,7 @@ struct HexView: View {
                         ForEach(slice.indices, id: \.self) { index in
                             let site = model.hexBase + UInt64(index)
                             Button {
-                                model.select(site)
+                                model.select(site, in: .hex)
                             } label: {
                                 Text(String(format: "%02X", model.bytes[index]))
                                     .foregroundStyle(site == model.address ? Color.white : Ink.dark)
@@ -94,30 +94,33 @@ struct HexView: View {
 }
 
 struct TableView: View {
-    @Bindable var model: LinuxWorkspace
-    let focus: FocusState<Bool>.Binding
+    let model: LinuxWorkspace
+    let view: Subview
+    @State private var filter = ""
+    let focus: FocusState<Subview?>.Binding
     @State private var type: TypeInfo?
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                TextField("Filter \(model.tab.rawValue)", text: $model.filter).focused(focus).frame(width: 280)
-                if model.tab == .types {
-                    Button("Add type…") { model.prompt(.declaration(nil)) }
+                TextField("Filter \(view.rawValue)", text: $filter).focused(focus, equals: view).frame(width: 280)
+                if view == .types {
+                    Button("Add type…") { model.activate(view); model.prompt(.declaration(nil)) }
                     if let type, let local = model.database?.typeEdits?.declarations.first(where: {
                         (try? LocalDeclaration($0).name) == type.name
                     }) {
-                        Button("Edit…") { model.prompt(.declaration(type.name), local) }
+                        Button("Edit…") { model.activate(view); model.prompt(.declaration(type.name), local) }
                     }
                 }
                 Spacer()
             }.padding(6).background(Ink.bar)
-            if model.tab == .types { typeRows } else { symbols }
+            if view == .types { typeRows } else { symbols }
         }
     }
 
     private var symbols: some View {
-        let needle = model.filter
-        let rows = needle.isEmpty ? model.rows : model.rows.filter {
+        let needle = filter
+        let all = model.tables[view] ?? []
+        let rows = needle.isEmpty ? all : all.filter {
             [$0.name, $0.label ?? "", $0.detail, $0.address.hex].contains { $0.localizedCaseInsensitiveContains(needle) }
         }
         return ScrollView {
@@ -131,14 +134,14 @@ struct TableView: View {
                         if row.label != nil { Text(row.name).lineLimit(1) }
                         Spacer()
                         Text(row.detail).lineLimit(1).foregroundStyle(Color.gray)
-                        Button("X") { model.select(row.address, AssemblyToken(text: row.label ?? row.name, target: row.address)); model.xrefs() }
-                        if model.tab == .strings, let label = row.label {
-                            Button("N") { model.prompt(.string(row.address), label) }
+                        Button("X") { model.select(row.address, AssemblyToken(text: row.label ?? row.name, target: row.address), in: view); model.xrefs() }
+                        if view == .strings, let label = row.label {
+                            Button("N") { model.activate(view); model.prompt(.string(row.address), label) }
                         }
                     }.font(Ink.mono).padding(.horizontal, 8).frame(height: 27)
                         .background(i.isMultiple(of: 2) ? Color.white : Ink.light)
                         .onTapGesture {
-                            model.select(row.address, AssemblyToken(text: row.label ?? row.name, target: row.address))
+                            model.select(row.address, AssemblyToken(text: row.label ?? row.name, target: row.address), in: view)
                         }
                 }
                 if rows.isEmpty { Text("No entries").padding() }
@@ -147,7 +150,7 @@ struct TableView: View {
     }
 
     private var typeRows: some View {
-        let needle = model.filter
+        let needle = filter
         let list = needle.isEmpty ? model.types : model.types.filter { $0.name.localizedCaseInsensitiveContains(needle) }
         let current = list.first(where: { $0.id == type?.id }) ?? list.first
         return HStack(spacing: 0) {
@@ -174,8 +177,8 @@ struct TableView: View {
                         ForEach(current.members, id: \.key) { field in
                             HStack {
                                 Text(field.label).font(Ink.mono)
-                                Button("X") { model.member = field.key; model.xrefs() }
-                                Button("N") { model.prompt(.field(field.key), field.key.name) }
+                                Button("X") { model.activate(view); model.member = field.key; model.xrefs() }
+                                Button("N") { model.activate(view); model.prompt(.field(field.key), field.key.name) }
                             }
                         }
                     }.padding(12)
