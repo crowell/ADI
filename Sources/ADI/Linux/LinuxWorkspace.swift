@@ -449,6 +449,18 @@ final class LinuxWorkspace {
             let value = try await session.decompile(at: start, using: decompiler)
             try Task.checkCancellation()
             code = value
+            if tab == .pseudo, decompiler == .kuna, let previous = selectedCall, let target = previous.address {
+                // A prototype edit can shift the declaration or change the caller's layout.
+                // Keep recursive calls distinct from the declaration of the same function.
+                let matches = value.functionReferences.values.joined().filter {
+                    $0.address == target && $0.access == previous.access
+                }
+                let atSite = matches.filter { value.lineAddresses[$0.line] == site }
+                let candidates = atSite.isEmpty ? matches : atSite
+                selectedCall = candidates.first { $0.line == previous.line && $0.column == previous.column }
+                    ?? (candidates.count == 1 ? candidates.first : nil)
+                reference = selectedCall
+            }
             if let hit = pendingMemberJump {
                 pendingMemberJump = nil
                 if hit.function.address == start, let key = hit.member,

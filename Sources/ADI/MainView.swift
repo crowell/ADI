@@ -283,7 +283,8 @@ struct AnalysisInspector: View {
                     if model.function?.contains(destination) == true { model.select(destination, in: .pseudo) }
                 }, breakpoints: model.debugger.breakpoints, programCounter: pc,
                 action: { model.perform($0, at: $1) }, function: model.function,
-                decompiler: model.decompiler, variables: model.pseudoVariables, selectToken: { token in
+                decompiler: model.decompiler, canEditFunction: { model.editableFunction($0) != nil },
+                variables: model.pseudoVariables, selectToken: { token in
                     model.selectedVariable = token.variable
                     model.selectedMember = token.member
                     model.selectedReference = token.reference

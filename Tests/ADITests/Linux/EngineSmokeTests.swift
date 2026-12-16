@@ -144,6 +144,76 @@ final class LinuxEngineSmokeTests: XCTestCase {
     }
 
     @MainActor
+    private func waitForDesktop(_ model: LinuxWorkspace) async throws {
+        for _ in 0..<500 {
+            if model.opening == nil && model.loadingViews.isEmpty && !model.saving {
+                XCTAssertEqual(model.error, "")
+                XCTAssertEqual(model.editError, "")
+                XCTAssertTrue(model.failedViews.isEmpty, "\(model.failedViews)")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw TypeIssue("Timed out waiting for ADI to load the sample.")
+    }
+
+    @MainActor
+    func testKunaCallPrototypeStaysAtCallerAndPersists() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ADI_KUNA"] != nil, "Set ADI_KUNA for the Kuna desktop test.")
+        let binary = try compileWordCount(debugInfo: false)
+        let document = binary.appendingPathExtension("adi")
+        try Database(binary: binary).save(to: document)
+        let previous = DecompilerBackend.preferred
+        let model = LinuxWorkspace()
+        defer {
+            model.close()
+            DecompilerBackend.preferred = previous
+        }
+        model.open(document)
+        try await waitForDesktop(model)
+        model.selectDecompiler(.kuna)
+        let caller = try XCTUnwrap(model.info?.functions.first { $0.displayName == "count_char" })
+        let callee = try XCTUnwrap(model.info?.functions.first { $0.displayName == "is_digit" })
+        model.navigate(caller.address, in: .pseudo)
+        try await waitForDesktop(model)
+        let code = try XCTUnwrap(model.code)
+        let call = try XCTUnwrap(code.functionReferences.values.joined().first { $0.address == callee.address })
+        let site = try XCTUnwrap(code.lineAddresses[call.line])
+        model.select(PseudocodeSelection(function: call), at: site)
+        model.setType()
+        await model.searchTask?.value
+        guard case .prototype(let target) = model.edit else { return XCTFail("Missing Kuna prototype editor") }
+        XCTAssertEqual(target.address, callee.address)
+        XCTAssertTrue(model.text.contains("is_digit"), model.text)
+        let index = model.memberIndex
+        model.text = "int is_digit(int character);"
+        model.submit()
+        try await waitForDesktop(model)
+        XCTAssertFalse(model.memberIndex === index)
+        XCTAssertEqual(model.location, Location(address: site, tab: .pseudo))
+        XCTAssertEqual(model.selectedCall?.address, callee.address)
+        XCTAssertEqual(model.selectedCall?.access, .read)
+        let signatures = try XCTUnwrap(Database.read(document).typeEdits?.signatures)
+        XCTAssertNil(signatures[caller.address])
+        XCTAssertTrue(try XCTUnwrap(signatures[callee.address]).contains("character"))
+
+        model.open(document)
+        try await waitForDesktop(model)
+        model.navigate(callee.address, in: .pseudo)
+        try await waitForDesktop(model)
+        let restored = try XCTUnwrap(model.code)
+        let declaration = try XCTUnwrap(restored.functionReferences.values.joined().first {
+            $0.address == callee.address && $0.access == .declaration
+        })
+        model.select(PseudocodeSelection(function: declaration), at: callee.address)
+        model.setType()
+        await model.searchTask?.value
+        guard case .prototype(let reopened) = model.edit else { return XCTFail("Missing Kuna declaration editor") }
+        XCTAssertEqual(reopened.address, callee.address)
+        XCTAssertTrue(model.text.contains("character"), model.text)
+    }
+
+    @MainActor
     func testKunaEditsAndFieldReferencesInDesktop() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["ADI_KUNA"] != nil, "Set ADI_KUNA for the Kuna desktop test.")
         let binary = try compileWordCount(debugInfo: false)
@@ -157,32 +227,19 @@ final class LinuxEngineSmokeTests: XCTestCase {
             model.close()
             DecompilerBackend.preferred = previous
         }
-        func waitForDesktop() async throws {
-            for _ in 0..<500 {
-                if model.opening == nil && model.loadingViews.isEmpty && !model.saving {
-                    XCTAssertEqual(model.error, "")
-                    XCTAssertEqual(model.editError, "")
-                    XCTAssertTrue(model.failedViews.isEmpty, "\(model.failedViews)")
-                    return
-                }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            throw TypeIssue("Timed out waiting for Kuna.")
-        }
-
         model.open(document)
-        try await waitForDesktop()
+        try await waitForDesktop(model)
         model.selectDecompiler(.kuna)
         let function = try XCTUnwrap(model.info?.functions.first { $0.displayName == "count_char" })
         model.navigate(function.address, in: .pseudo)
-        try await waitForDesktop()
+        try await waitForDesktop(model)
         let argument = try XCTUnwrap(model.code?.kunaTargets.first { $0.storage == .parameter(0) })
         let declaration = try XCTUnwrap(model.code?.references[argument.name]?.first)
         model.select(PseudocodeSelection(variable: argument.name, reference: declaration), at: function.address)
         model.rename()
         model.text = "stats"
         model.submit()
-        try await waitForDesktop()
+        try await waitForDesktop(model)
         XCTAssertEqual(model.variable, "stats")
         model.setType()
         await model.searchTask?.value
@@ -190,7 +247,7 @@ final class LinuxEngineSmokeTests: XCTestCase {
         XCTAssertNotNil(target.kuna)
         model.text = "WordStats *"
         model.submit()
-        try await waitForDesktop()
+        try await waitForDesktop(model)
         let key = MemberKey(owner: "WordStats", name: "digitCount")
         let hit = try XCTUnwrap(model.code?.memberReferences[key]?.first)
         model.select(PseudocodeSelection(variable: "stats", member: key, reference: hit), at: hit.address ?? function.address)
@@ -202,7 +259,7 @@ final class LinuxEngineSmokeTests: XCTestCase {
             $0.1.function == function && AccessFilter.writes.includes($0.1.reference.access)
         })
         model.followReference(row, memberHit: write)
-        try await waitForDesktop()
+        try await waitForDesktop(model)
         XCTAssertEqual(model.member, key)
         XCTAssertEqual(model.reference, write.reference)
         XCTAssertFalse(try XCTUnwrap(Database.read(document).kunaEdits?[function.address]).isEmpty)
@@ -213,7 +270,7 @@ final class LinuxEngineSmokeTests: XCTestCase {
         XCTAssertTrue(typed.hasOverride)
         model.text = ""
         model.submit()
-        try await waitForDesktop()
+        try await waitForDesktop(model)
         XCTAssertFalse(try XCTUnwrap(model.code?.kunaTargets.first { $0.name == "stats" }).hasOverride)
     }
 

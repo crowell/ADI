@@ -3,6 +3,18 @@ import XCTest
 @testable import ADI
 
 final class KunaTests: XCTestCase {
+    func testKunaPrototypeArgumentsAndAddressBinding() throws {
+        let empty = try FunctionDeclaration("void sym._done();")
+        XCTAssertEqual(empty.kunaAssertion(at: 0xabcd).lowercased(), "prototype 0xabcd void adi_fn(void)")
+        let variadic = try FunctionDeclaration("int sym.imp.printf(const char *format, ...);")
+        let directive = variadic.kunaAssertion(at: 4096)
+        XCTAssertEqual(directive, "prototype 0x1000 int adi_fn(const char * format, ...)")
+        let edit = KunaEdit(identity: .parameter(0), original: "format", name: "message")
+        let prefill = try FunctionDeclaration(variadic.kunaSource(named: "_printf", edits: [edit]))
+        XCTAssertEqual(prefill.name, "_printf")
+        XCTAssertEqual(prefill.arguments, ["const char * message", "..."])
+    }
+
     func testBackendFallbackDoesNotReplacePreference() {
         var info = BinaryInfo(format: "ELF", arch: "x86_64", bits: 64, entry: 0, functions: [],
                               sections: [], imports: [], exports: [], symbols: [], decompilers: [])
@@ -40,6 +52,7 @@ final class KunaTests: XCTestCase {
         XCTAssertEqual(code.lineAddresses, [0: 4096, 2: 4100])
         XCTAssertEqual(code.functionReferences[0]?.first?.access, .declaration)
         XCTAssertEqual(code.functionReferences[2]?.first?.address, 8192)
+        XCTAssertEqual(code.kunaFunctions(including: 4096), [4096, 8192])
         let uses = try XCTUnwrap(code.references["a"])
         XCTAssertEqual(uses.map(\.access), [.declaration, .write, .read])
         XCTAssertEqual(uses.map(\.address), [4096, 4108, 4100])

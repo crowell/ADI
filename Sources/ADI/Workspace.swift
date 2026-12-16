@@ -549,7 +549,7 @@ final class Workspace {
             await refreshStack()
             return
         }
-        let session = engine
+        let session = engine, backend = decompiler
         let selected = tab == .pseudo ? selectedFunction : nil
         let start = function?.address
         let site = selected.flatMap { lineAddresses[$0.line] }
@@ -562,7 +562,8 @@ final class Workspace {
         refresh()
         guard let selected else { return }
         await renderTasks[.pseudo]?.value
-        guard engine === session, start == function?.address, tab == .pseudo else { return }
+        guard engine === session, backend == decompiler, start == function?.address,
+              tab == .pseudo, canEditPseudocode else { return }
         let matches = pseudoFunctions.values.joined().filter {
             $0.address == target && $0.access == selected.access
         }

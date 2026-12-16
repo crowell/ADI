@@ -53,7 +53,7 @@ final class R2Engine: @unchecked Sendable {
         }
     }
 
-    private func perform<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    private func perform<T: Sendable>(job: KunaJob? = nil, _ work: @escaping @Sendable () throws -> T) async throws -> T {
         let cancelled = Locked(false)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { result in
@@ -70,12 +70,13 @@ final class R2Engine: @unchecked Sendable {
             }
         } onCancel: {
             cancelled.withLock { $0 = true }
+            job?.cancel()
         }
     }
 
     private func withSession<T: Sendable>(job: KunaJob? = nil,
                                           _ work: @escaping @Sendable (Session) throws -> T) async throws -> T {
-        try await perform { [state] in
+        try await perform(job: job) { [state] in
             let session = try state.withLock { state in
                 guard case .running(let session, _) = state else { throw CancellationError() }
                 if let job { state = .running(session, job) }
@@ -141,22 +142,8 @@ final class R2Engine: @unchecked Sendable {
             return try await withSession { try $0.decompile(at: address) }
         case .kuna:
             return try await withKuna(at: address) { session, job, inferred in
-                let edits = session.kunaEdits[address] ?? []
-                do { return try session.renderKuna(job, inferred, at: address, edits: edits) }
-                catch is CancellationError { throw CancellationError() }
-                catch {
-                    // If a different version of Kuna cannot replay a saved
-                    // assignment, keep the original output usable for reset.
-                    var result = inferred
-                    result.unresolvedTypes = Set(edits.map(\.original))
-                    result.hasMemberMetadata = false
-                    for i in result.kunaTargets.indices {
-                        result.kunaTargets[i].hasOverride = edits.contains {
-                            $0.identity == result.kunaTargets[i].kuna && $0.type != nil
-                        }
-                    }
-                    return result
-                }
+                try session.renderKuna(job, inferred, at: address, edits: session.kunaEdits[address] ?? [],
+                                       allowUnresolved: true)
             }
         }
     }
@@ -164,14 +151,9 @@ final class R2Engine: @unchecked Sendable {
     private func withKuna<T: Sendable>(at address: UInt64,
         _ work: @escaping @Sendable (Session, KunaJob, DecompiledFunction) throws -> T) async throws -> T {
         let job = KunaJob()
-        return try await withTaskCancellationHandler {
-            try await withSession(job: job) { session in
-                guard let executable = session.kuna else { throw EngineError(DecompilerBackend.kuna.unavailableMessage) }
-                let inferred = try job.run(executable: executable, binary: session.binary, address: address,
-                                           names: session.renamedFunctions, declarations: session.localTypes)
-                return try work(session, job, inferred)
-            }
-        } onCancel: { job.cancel() }
+        return try await withSession(job: job) { session in
+            try work(session, job, session.inferKuna(job, at: address))
+        }
     }
 
     func kunaTargets(at address: UInt64) async throws -> [TypeTarget] {
@@ -344,9 +326,17 @@ final class R2Engine: @unchecked Sendable {
 
     /// aflj can omit the return type, and afs then assumes void. Prefer an
     /// annotated declaration at the target over guessing from a caller's text.
-    func prototypeSource(for function: FunctionInfo) async -> String {
-        if (try? FunctionDeclaration(function.displaySignature)) != nil { return function.displaySignature }
-        if !function.isImport, let code = try? await decompile(at: function.address),
+    func prototypeSource(for function: FunctionInfo, using backend: DecompilerBackend = .r2ghidra) async -> String {
+        if backend == .kuna {
+            // Preserve qualifiers and varargs that Kuna may omit in the C it prints.
+            if let saved = try? await withSession({ session -> String? in
+                guard let declaration = session.prototypes[function.address] else { return nil }
+                return try declaration.kunaSource(named: function.displayName, edits: session.kunaEdits[function.address] ?? [])
+            }) { return saved }
+        }
+        if (backend == .r2ghidra || function.isImport),
+           (try? FunctionDeclaration(function.displaySignature)) != nil { return function.displaySignature }
+        if !function.isImport, let code = try? await decompile(at: function.address, using: backend),
            let token = code.functionReferences.values.joined().first(where: {
                $0.access == .declaration && $0.address == function.address
            }) {
@@ -535,10 +525,12 @@ final class R2Engine: @unchecked Sendable {
         try await updatePrototype(text, at: address, restoring: restoring).source
     }
 
-    func updatePrototype(_ text: String, at address: UInt64, restoring: Bool = false) async throws
-        -> (source: String, displayed: String, edits: [VariableNameEdit]) {
+    func updatePrototype(_ text: String, at address: UInt64, restoring: Bool = false,
+                         using backend: DecompilerBackend = .r2ghidra, caller: UInt64? = nil) async throws
+        -> (source: String, displayed: String, edits: [VariableNameEdit], kunaEdits: [KunaEdit]?) {
         let input = try FunctionDeclaration(text)
-        return try await withSession { session in
+        let job = backend == .kuna && !restoring ? KunaJob() : nil
+        return try await withSession(job: job) { session in
             guard let function = try session.function(at: address), function.address == address else {
                 throw TypeIssue("Choose a function before setting a prototype.")
             }
@@ -556,13 +548,24 @@ final class R2Engine: @unchecked Sendable {
             if !restoring, let previous {
                 edits.removeAll { edit in
                     guard case .parameter(let i) = edit.storage else { return false }
-                    guard input.parameters.indices.contains(i), previous.parameters.indices.contains(i),
+                    guard backend == .r2ghidra, input.parameters.indices.contains(i), previous.parameters.indices.contains(i),
                           input.parameters[i].name == edit.name else { return true }
                     originals[i] = previous.parameters[i].name
                     return false
                 }
             }
             let declaration = originals.isEmpty ? input : try FunctionDeclaration(input.renamingParameters(originals))
+            // Validate the complete edit in Kuna before mutating r2 or the
+            // database. An explicit prototype now owns its parameter list.
+            var kunaEdits: [KunaEdit]?
+            if let job {
+                let locals = (session.kunaEdits[address] ?? []).filter {
+                    if case .parameter = $0.identity { return false }
+                    return true
+                }
+                try session.checkKunaPrototype(declaration, at: address, caller: caller, locals: locals, job: job)
+                kunaEdits = locals
+            }
             try session.writePrototype(declaration, name: name, at: address)
             guard let result = try session.function(at: address), result.text("name") == name,
                   let updated = try? FunctionDeclaration(result.functionSignature),
@@ -574,8 +577,9 @@ final class R2Engine: @unchecked Sendable {
             }
             session.prototypes[address] = declaration
             session.variableNames[address] = edits.isEmpty ? nil : edits
+            if let kunaEdits { session.kunaEdits[address] = kunaEdits.isEmpty ? nil : kunaEdits }
             let source = result.functionSignature
-            return (source, edits.displaying(source), edits)
+            return (source, edits.displaying(source), edits, kunaEdits)
         }
     }
 
@@ -1251,14 +1255,77 @@ private extension Session {
         return KunaUpdate(name: updated.name, edits: edits, code: result)
     }
 
+    func inferKuna(_ job: KunaJob, at address: UInt64) throws -> DecompiledFunction {
+        guard let kuna else { throw EngineError(DecompilerBackend.kuna.unavailableMessage) }
+        return try job.run(executable: kuna, binary: binary, address: address, names: renamedFunctions,
+                           declarations: localTypes)
+    }
+
+    func checkKunaPrototype(_ declaration: FunctionDeclaration, at address: UInt64, caller: UInt64?,
+                            locals: [KunaEdit], job: KunaJob) throws {
+        let candidate = (address, declaration)
+        if let caller, caller != address {
+            let inferred = try inferKuna(job, at: caller)
+            guard inferred.kunaFunctions(including: caller).contains(address) else {
+                throw TypeIssue("The selected call has changed. Select it again in pseudocode.")
+            }
+            _ = try renderKuna(job, inferred, at: caller, edits: kunaEdits[caller] ?? [], replacing: candidate)
+            // Imported functions can be represented by a slot without a body.
+            if let name = try function(at: address)?.text("name"),
+               name.hasPrefix("sym.imp.") || name.hasPrefix("imp.") { return }
+        }
+        let inferred = try inferKuna(job, at: address)
+        _ = try renderKuna(job, inferred, at: address, edits: locals, replacing: candidate)
+    }
+
     func renderKuna(_ job: KunaJob, _ inferred: DecompiledFunction, at address: UInt64,
-                    edits: [KunaEdit]) throws -> DecompiledFunction {
-        try inferred.renderingKunaEdits(edits) { directives, dependencies, targets in
-            guard let kuna else { throw EngineError(DecompilerBackend.kuna.unavailableMessage) }
-            let declarations = try kunaDeclarations(for: dependencies)
+                    edits: [KunaEdit], replacing candidate: (address: UInt64, declaration: FunctionDeclaration)? = nil,
+                    allowUnresolved: Bool = false)
+        throws -> DecompiledFunction {
+        guard let kuna else { throw EngineError(DecompilerBackend.kuna.unavailableMessage) }
+        var signatures = [String]()
+        var required = Set<String>()
+        if candidate != nil || !prototypes.isEmpty {
+            for target in inferred.kunaFunctions(including: address).sorted() {
+                let declaration = candidate?.address == target ? candidate?.declaration : prototypes[target]
+                guard let declaration else { continue }
+                signatures.append(declaration.kunaAssertion(at: target))
+                required.formUnion(declaration.dependencies)
+            }
+        }
+        func run(_ directives: [String], _ dependencies: Set<String>, _ targets: [TypeTarget]) throws -> DecompiledFunction {
+            let declarations = try kunaDeclarations(for: required.union(dependencies))
             let definitions = declarations.map { "typedef " + $0.source.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
             return try job.run(executable: kuna, binary: binary, address: address, names: renamedFunctions,
-                               declarations: declarations, assertions: definitions + directives, inferredTargets: targets)
+                               declarations: declarations, assertions: definitions + signatures + directives, inferredTargets: targets)
+        }
+        // Calling conventions and argument types can change which locals
+        // exist. Resolve local overrides against that new variable table.
+        var baseline = inferred
+        var appliedPrototypes = false
+        do {
+            if !signatures.isEmpty { baseline = try run([], [], []) }
+            appliedPrototypes = true
+            return try baseline.renderingKunaEdits(edits, retype: run)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            guard allowUnresolved else { throw error }
+            // A stale local in another caller shouldn't hide the new call
+            // signature. Keep the last successful pass usable for reset.
+            baseline.unresolvedTypes = Set(edits.map(\.original))
+            if !appliedPrototypes {
+                for target in inferred.kunaFunctions(including: address) {
+                    if let prototype = prototypes[target] { baseline.unresolvedTypes.insert(prototype.name) }
+                }
+            }
+            baseline.hasMemberMetadata = false
+            for i in baseline.kunaTargets.indices {
+                baseline.kunaTargets[i].hasOverride = edits.contains {
+                    $0.identity == baseline.kunaTargets[i].kuna && $0.type != nil
+                }
+            }
+            return baseline
         }
     }
 

@@ -53,6 +53,7 @@ struct PseudocodeView: NSViewRepresentable {
     var action: ((ListingAction, UInt64) -> Void)? = nil
     var function: FunctionInfo? = nil
     var decompiler = DecompilerBackend.r2ghidra
+    var canEditFunction: (VariableReference) -> Bool = { _ in false }
     var variables = Set<String>()
     var selectToken: ((PseudocodeSelection) -> Void)?
     var setStructure: ((String?, Bool) -> Void)?
@@ -71,6 +72,7 @@ struct PseudocodeView: NSViewRepresentable {
         guard let view = scroll.documentView as? CodeTextView else { return }
         view.followSymbol = followSymbol
         view.decompiler = decompiler
+        view.canEditFunction = canEditFunction
         view.variables = variables
         view.selectToken = selectToken
         view.setStructure = setStructure
@@ -183,6 +185,7 @@ private final class CodeTextView: NSTextView {
     var jump: ((UInt64) -> Void)?
     var followSymbol: ((String) -> Void)?
     var decompiler = DecompilerBackend.r2ghidra
+    var canEditFunction: (VariableReference) -> Bool = { _ in false }
     var variables = Set<String>()
     var selectToken: ((PseudocodeSelection) -> Void)?
     var setStructure: ((String?, Bool) -> Void)?
@@ -628,20 +631,23 @@ private final class CodeTextView: NSTextView {
             contextToken = pseudocodeSelection(at: character(at: event), row: row)
             activateToken(contextToken)
         }
-        if listing == nil, decompiler == .r2ghidra || contextToken.variable != nil {
+        let editableCall = listing == nil && contextToken.function.map(canEditFunction) == true
+        if listing == nil {
             let contextVariable = contextToken.variable
-            let command = decompiler == .kuna ? "Set type" : "Set struct type"
-            let title = contextVariable.map { "\(command) for \($0)…" } ?? "\(command)…"
-            let apply = menu.addItem(withTitle: title, action: #selector(applyStructType), keyEquivalent: contextVariable == nil ? "" : "y")
-            apply.target = self
-            apply.keyEquivalentModifierMask = []
-            menu.addItem(withTitle: "Create new struct type…", action: #selector(createStructType), keyEquivalent: "").target = self
-            if decompiler == .r2ghidra {
+            if decompiler == .r2ghidra || contextVariable != nil {
+                let command = decompiler == .kuna ? "Set type" : "Set struct type"
+                let title = contextVariable.map { "\(command) for \($0)…" } ?? "\(command)…"
+                let apply = menu.addItem(withTitle: title, action: #selector(applyStructType), keyEquivalent: contextVariable == nil ? "" : "y")
+                apply.target = self
+                apply.keyEquivalentModifierMask = []
+                menu.addItem(withTitle: "Create new struct type…", action: #selector(createStructType), keyEquivalent: "").target = self
+            }
+            if decompiler == .r2ghidra || editableCall {
                 let callee = contextToken.function
                 add(callee.map { "Set type for \($0.name)…" } ?? "Set function type…",
                     contextVariable == nil ? "y" : "", .setType, forToken: callee != nil)
             }
-            menu.addItem(.separator())
+            if menu.numberOfItems > 0 { menu.addItem(.separator()) }
         }
         if isFollowable(address) {
             let item = menu.addItem(withTitle: "Follow operand", action: #selector(followOperand), keyEquivalent: "\r")
@@ -659,7 +665,7 @@ private final class CodeTextView: NSTextView {
         menu.addItem(.separator())
         add("Toggle breakpoint", "\u{f705}", .breakpoint)
         if listing != nil || decompiler == .r2ghidra ||
-            (contextToken.member == nil && (contextToken.variable != nil || contextToken.function?.address != nil)) {
+            (contextToken.member == nil && (contextToken.variable != nil || editableCall)) {
             if listing == nil, let name = contextToken.referenceName {
                 add("Rename \(name)…", "n", .rename, forToken: true)
             } else if let member = operand?.member {

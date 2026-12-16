@@ -42,7 +42,11 @@ extension Workspace {
         var selectName: String?
         switch dialog.operation {
         case .function(let function):
-            let result = try await session.updatePrototype(source, at: function.address)
+            // Register typing uses the r2ghidra parameter binding from ADI View.
+            let backend: DecompilerBackend = structDialog?.register == nil ? decompiler : .r2ghidra
+            let caller = backend == .kuna && tab == .pseudo && selectedFunction?.access == .read &&
+                selectedFunction?.address == function.address ? self.function?.address : nil
+            let result = try await session.updatePrototype(source, at: function.address, using: backend, caller: caller)
             guard engine === session,
                   let index = info?.functions.firstIndex(where: { $0.address == function.address }) else {
                 throw CancellationError()
@@ -50,6 +54,9 @@ extension Workspace {
             info?.functions[index].signature = result.displayed
             edits.signatures[function.address] = result.source
             database?.setVariableNames(result.edits, at: function.address)
+            if let kunaEdits = result.kunaEdits {
+                database?.setKunaEdits(kunaEdits, at: function.address)
+            }
             log("Set type at \(function.address.r2Address)  \(result.displayed)")
         case .parse:
             let batch = try LocalDeclaration.parseGroup(source)
@@ -178,9 +185,10 @@ struct TypeEditor: View {
         .disabled(saving).interactiveDismissDisabled(saving)
         .task(id: dialog.id) {
             draft.source = dialog.source
-            if case .function(let function) = dialog.operation, (try? FunctionDeclaration(dialog.source)) == nil {
+            if case .function(let function) = dialog.operation,
+               model.decompiler == .kuna || (try? FunctionDeclaration(dialog.source)) == nil {
                 resolving = true
-                let source = await model.engine.prototypeSource(for: function)
+                let source = await model.engine.prototypeSource(for: function, using: model.decompiler)
                 guard !Task.isCancelled else { return }
                 draft.source = source
                 resolving = false

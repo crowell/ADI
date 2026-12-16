@@ -91,6 +91,62 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(reset.edits.first?.type, "WordStats *")
     }
 
+    #if arch(arm64)
+    func testKunaPrototypeReachesOtherCallersAndSurvivesRename() async throws {
+        guard ProcessInfo.processInfo.environment["ADI_KUNA"] != nil else {
+            throw XCTSkip("Set ADI_KUNA to test Kuna prototypes across callers.")
+        }
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).c")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try """
+        int classify(unsigned char c) { return c >= '0' && c <= '9'; }
+        int left(char c) { return classify(c); }
+        int right(char c) { return !classify(c); }
+        int main(int argc, char **argv) { return left(argc) || right(argc); }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let binary = try compileSample(source: source)
+        let engine = R2Engine()
+        defer { engine.close() }
+        let info = try await engine.open(binary)
+        let callee = try XCTUnwrap(info.functions.first { $0.name == "sym._classify" })
+        let left = try XCTUnwrap(info.functions.first { $0.name == "sym._left" })
+        let right = try XCTUnwrap(info.functions.first { $0.name == "sym._right" })
+        let before = try await engine.decompile(at: right.address, using: .kuna)
+        let alias = try await engine.renameKunaVariable(at: left.address, from: "a0", to: "inputByte")
+        let change = try await engine.updatePrototype("bool _classify(unsigned char value);",
+            at: callee.address, using: .kuna, caller: left.address)
+        let other = try await engine.decompile(at: right.address, using: .kuna)
+        XCTAssertNotEqual(before.code, other.code)
+        XCTAssertTrue(other.code.contains("!_classify(a0)"), other.code)
+        let first = try await engine.decompile(at: left.address, using: .kuna)
+        XCTAssertTrue(first.code.contains("_classify(inputByte)"), first.code)
+        do {
+            _ = try await engine.updatePrototype("int _classify(int n);",
+                at: callee.address, using: .kuna, caller: info.entry)
+            XCTFail("A stale selection in main should not change classify")
+        } catch is TypeIssue {}
+        try await engine.rename(at: callee.address, to: "isDecimal")
+        let renamed = try await engine.decompile(at: right.address, using: .kuna)
+        XCTAssertTrue(renamed.code.contains("!isDecimal(a0)"), renamed.code)
+        var database = try Database(binary: binary)
+        database.names[callee.address] = "isDecimal"
+        database.typeEdits = TypeEdits(signatures: [callee.address: change.source])
+        database.setKunaEdits(alias.edits, at: left.address)
+        let fresh = R2Engine()
+        defer { fresh.close() }
+        let opened = try await fresh.open(binary, restoring: database)
+        XCTAssertTrue(opened.warnings.isEmpty, "\(opened.warnings)")
+        let restored = try await fresh.decompile(at: right.address, using: .kuna)
+        XCTAssertEqual(restored.code, renamed.code)
+        let target = try XCTUnwrap(opened.info.function(at: callee.address))
+        let prefill = try FunctionDeclaration(await fresh.prototypeSource(for: target, using: .kuna))
+        XCTAssertEqual(prefill.name, "isDecimal")
+        XCTAssertEqual(prefill.parameters.first?.name, "value")
+        let definition = try await fresh.decompile(at: callee.address, using: .kuna)
+        XCTAssertTrue(definition.code.contains("bool isDecimal(unsigned char value)"), definition.code)
+    }
+    #endif
+
     func testAnalysisAndNavigation() async throws {
         let binary = try compileSample()
         let engine = R2Engine()

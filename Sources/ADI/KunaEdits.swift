@@ -52,7 +52,35 @@ struct KunaUpdate: Sendable {
     let code: DecompiledFunction
 }
 
+extension FunctionDeclaration {
+    /// The entry address selects the function. Kuna still needs a legal C
+    /// identifier inside the declaration, including for dotted r2 symbols.
+    func kunaAssertion(at address: UInt64) -> String {
+        let parameters = arguments.isEmpty ? "void" : arguments.joined(separator: ", ")
+        return "prototype \(address.r2Address) \(returnType) adi_fn(\(parameters))"
+    }
+
+    /// Show the saved prototype with any later parameter overrides, leaving
+    /// variadic tails and qualifiers intact when opening the editor again.
+    func kunaSource(named name: String, edits: [KunaEdit]) throws -> String {
+        var args = arguments
+        for edit in edits {
+            guard case .parameter(let index) = edit.identity, parameters.indices.contains(index) else { continue }
+            let parameter = parameters[index]
+            args[index] = "\(edit.type ?? parameter.type) \(edit.name ?? parameter.name)"
+        }
+        let updated = try FunctionDeclaration("\(returnType) \(name)(\(args.joined(separator: ", ")))")
+        return try updated.prototype(for: name) + ";"
+    }
+}
+
 extension DecompiledFunction {
+    /// Limit prototype assertions to the definition and its direct calls.
+    /// In particular an unrelated library signature must not affect a render.
+    func kunaFunctions(including address: UInt64) -> Set<UInt64> {
+        Set(functionReferences.values.joined().compactMap(\.address)).union([address])
+    }
+
     func kunaTarget(_ id: KunaIdentity) -> TypeTarget? {
         kunaTargets.first { $0.kuna == id }
     }

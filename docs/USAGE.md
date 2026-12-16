@@ -12,7 +12,7 @@ Kuna reads the binary locally. In either decompiler, click an argument or local 
 
 For example, in Kuna's WordCount `_main`, set the second argument to `char **` and name it `argv`. Kuna may combine two locals into `char *v1`. Click `v1` and press **N** to name it `inputText`. ADI updates its declaration and every use. In `count_char`, assign [WordStats](#work-with-types) as `WordStats *` to the first argument and press **X** on `digitCount` to find [reads and writes](#find-variable-and-member-references) across functions.
 
-ADI saves local names and type assignments separately for each decompiler in the analysis database. Function names and Local Types are shared. If Kuna declines a type or a change would split a local with saved edits, ADI keeps the previous assignments. Clear the affected local's edits before changing the type that produced it.
+ADI saves local names and type assignments separately for each decompiler in the analysis database. Function names, [function prototypes](#edit-a-function-prototype) and Local Types are shared. If Kuna declines a type or a change would split a local with saved edits, ADI keeps the previous assignments. Clear the affected local's edits before changing the type that produced it.
 
 ## Arrange the desktop
 
@@ -73,11 +73,15 @@ The member editor previews natural C alignment, field offsets, padding and sizes
 2. Choose **WordStats** from the example above, or use **New struct…** to build a type without leaving the decompiler. **Edit…** changes a local definition. **Duplicate…** creates a local copy of a library or debug type. Saving a definition adds it to Local Types.
 3. Choose **Pointer \*** for `totals`, then **Apply**. ADI updates the prototype and decompiles the function again. Rename a field in WordStats to see the changed member access. The **Apply to** menu also offers the return value and stack locals with known storage.
 
-In r2ghidra, **Y** on a function name in pseudocode opens its C prototype. For example, in `_count_char`, click `sym._is_digit`, press **Y** and enter `bool _is_digit(unsigned char value);`. ADI shows the target’s name and address for confirmation. Choose **OK** to reanalyze the call and stay in the caller. The updated prototype applies to all callers, the function definition and Local Types. ADI saves it in the analysis database and restores it on reopen. Click the name in the declaration to edit the current function. Unresolved calls leave **Set Type** disabled.
-
 **Y** also works on register temporaries such as `iVar1`. Choose **Use inferred type** to remove the assignment. ADI identifies a temporary by its function, storage and defining instructions. If the plugin only exposes text tokens, the assignment requires matching decompiler output on reopen. Ambiguous matches are skipped and reported. A type still assigned to a temporary must be reset or replaced before the definition can be deleted.
 
 For compatible types the private plugin runs Ghidra’s analysis again with the selected local type. Pointers keep the recovered register width. If the decompiler cannot propagate the full assignment, for example when a struct exceeds the recovered width, **Display type only** identifies the affected declaration. In that case expressions retain their inferred semantics.
+
+### Edit a function prototype
+
+In WordCount’s `_count_char`, click `_is_digit` in Kuna or `sym._is_digit` in r2ghidra. Press **Y**, check the selected function and change its declaration to `bool _is_digit(unsigned char value);`. Keep the function name shown in the editor. Confirm to reanalyze the call and stay in the caller.
+
+ADI saves the prototype by function address. Both decompilers use it for the definition and resolved calls, including after a rename or a database reopen. Click the function name in its own declaration to edit it there. In Kuna, the editor includes earlier argument edits, and the new parameter list replaces those overrides. A call with no resolved target cannot change the enclosing function’s prototype.
 
 ### Rename an argument or local
 

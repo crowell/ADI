@@ -98,7 +98,7 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
-    func testUnavailableDecompilerAndKunaActions() async {
+    func testUnavailableDecompilerAndKunaActions() async throws {
         let original = DecompilerBackend.preferred
         let model = Workspace()
         defer {
@@ -123,9 +123,27 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(model.canSetType)
         model.showStructTypes(variable: "a0")
         XCTAssertNil(model.structDialog)
+        for address: UInt64? in [nil, 0x1014, 0x4000] {
+            model.selectedFunction = VariableReference(name: "sym._add", line: 1, column: 4, address: address, access: .read)
+            XCTAssertFalse(model.canSetType)
+            XCTAssertFalse(model.canRename)
+        }
+        model.selectedFunction = VariableReference(name: "main", line: 0, column: 4, address: 0x1000, access: .declaration)
+        XCTAssertTrue(model.canSetType)
+        model.perform(.setType)
+        let declaration = try XCTUnwrap(model.typeDialog)
+        guard case .function(let current) = declaration.operation else { return XCTFail("Expected a prototype") }
+        XCTAssertEqual(current.address, 0x1000)
+        model.typeDialog = nil
         let call = VariableReference(name: "sub_1010", line: 1, column: 4, address: 0x1010, access: .read)
         model.selectedFunction = call
-        XCTAssertFalse(model.canSetType)
+        XCTAssertTrue(model.canSetType)
+        model.perform(.setType)
+        let dialog = try XCTUnwrap(model.typeDialog)
+        guard case .function(let target) = dialog.operation else { return XCTFail("Expected a prototype") }
+        XCTAssertEqual(target.address, 0x1010)
+        XCTAssertNil(model.structDialog)
+        model.typeDialog = nil
         model.perform(.rename)
         XCTAssertEqual(model.dialog, .rename)
         XCTAssertEqual(model.dialogAddress, 0x1010)
@@ -178,7 +196,7 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
-    func testKunaRenameTypeMemberSearchAndReopen() async throws {
+    private func loadKunaWordCount(into model: Workspace) async throws -> (BinaryInfo, URL, URL) {
         let env = ProcessInfo.processInfo.environment
         guard env["ADI_KUNA"] != nil, let sample = env["ADI_SAMPLE"] else {
             throw XCTSkip("Set ADI_KUNA and ADI_SAMPLE to test Kuna edits on WordCount.")
@@ -186,22 +204,28 @@ final class WorkspaceTests: XCTestCase {
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let binary = directory.appendingPathComponent("Word Count")
         let document = binary.appendingPathExtension("adi")
         try files.copyItem(at: URL(fileURLWithPath: sample), to: binary)
+        let loaded = try await model.engine.open(binary)
+        model.info = loaded
+        model.binary = binary
+        model.database = try Database(binary: binary)
+        model.databaseURL = document
+        return (loaded, binary, document)
+    }
+
+    @MainActor
+    func testKunaRenameTypeMemberSearchAndReopen() async throws {
         let original = DecompilerBackend.preferred
         let model = Workspace()
         defer {
             model.closeFile()
             DecompilerBackend.preferred = original
         }
-        let loaded = try await model.engine.open(binary)
+        let (loaded, binary, document) = try await loadKunaWordCount(into: model)
         let function = try XCTUnwrap(loaded.functions.first { $0.name.hasSuffix("count_char") })
-        model.info = loaded
-        model.binary = binary
-        model.database = try Database(binary: binary)
-        model.databaseURL = document
         model.address = function.address
         model.selectDecompiler(.kuna)
         let source = "struct WordStats { unsigned int words; unsigned int letters; unsigned int digitCount; };"
@@ -262,31 +286,86 @@ final class WorkspaceTests: XCTestCase {
 
     #if os(macOS) && arch(arm64)
     @MainActor
-    func testKunaRenameAndRetypeMergedLocalAfterTypingArgv() async throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["ADI_KUNA"] != nil, let sample = env["ADI_SAMPLE"] else {
-            throw XCTSkip("Set ADI_KUNA and ADI_SAMPLE to test merged Kuna locals on WordCount.")
-        }
-        let files = FileManager.default
-        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? files.removeItem(at: directory) }
-        let binary = directory.appendingPathComponent("WordCount")
-        let document = binary.appendingPathExtension("adi")
-        try files.copyItem(at: URL(fileURLWithPath: sample), to: binary)
+    func testKunaEditCalleePrototypeKeepsCallSelectedAndReopens() async throws {
         let original = DecompilerBackend.preferred
         let model = Workspace()
         defer {
             model.closeFile()
             DecompilerBackend.preferred = original
         }
-        let loaded = try await model.engine.open(binary)
+        let (loaded, binary, document) = try await loadKunaWordCount(into: model)
+        let caller = try XCTUnwrap(loaded.functions.first { $0.name.hasSuffix("_count_char") })
+        let callee = try XCTUnwrap(loaded.functions.first { $0.name.hasSuffix("_is_digit") })
+        // Y should prefill a prior Kuna argument rename, then replace it with
+        // the explicit prototype so the old name cannot return on reopen.
+        let arguments = try await model.engine.kunaTargets(at: callee.address)
+        let originalArgument = try XCTUnwrap(arguments.first { $0.storage == .parameter(0) })
+        let renamed = try await model.engine.renameKunaVariable(at: callee.address, from: originalArgument.name, to: "selectedByte")
+        model.database?.setKunaEdits(renamed.edits, at: callee.address)
+        model.address = caller.address
+        model.selectDecompiler(.kuna)
+        model.show(.pseudo)
+        for _ in 0..<500 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.loading)
+        XCTAssertNil(model.viewError)
+        let call = try XCTUnwrap(model.pseudoFunctions.values.joined().first {
+            $0.access == .read && $0.address == callee.address
+        }, model.pseudocode)
+        let site = try XCTUnwrap(model.lineAddresses[call.line])
+        model.select(site, in: .pseudo)
+        model.selectedFunction = call
+        model.perform(.setType)
+        let editor = try XCTUnwrap(model.typeDialog)
+        guard case .function(let target) = editor.operation else { return XCTFail("Expected a prototype") }
+        XCTAssertEqual(target, callee)
+        let prefill = try FunctionDeclaration(await model.engine.prototypeSource(for: target, using: .kuna))
+        XCTAssertTrue(prefill.name.hasSuffix("is_digit"))
+        XCTAssertEqual(prefill.parameters.first?.name, "selectedByte")
+        try await model.applyType(editor, source: "bool _is_digit(unsigned char value);")
+        model.typeDialog = nil
+        XCTAssertNil(model.failure)
+        XCTAssertNil(model.viewError)
+        XCTAssertEqual(model.address, site)
+        XCTAssertEqual(model.function, caller)
+        XCTAssertEqual(model.selectedFunction?.address, callee.address)
+        XCTAssertEqual(model.variableJump?.reference, model.selectedFunction)
+        XCTAssertEqual(model.variableJump?.isFunction, true)
+
+        let saved = try Database.read(document)
+        XCTAssertNil(saved.typeEdits?.signatures[caller.address])
+        XCTAssertNil(saved.kunaEdits?[callee.address])
+        let source = try XCTUnwrap(saved.typeEdits?.signatures[callee.address])
+        let signature = try FunctionDeclaration(source)
+        XCTAssertEqual(signature.returnType, "bool")
+        XCTAssertEqual(signature.parameters.first?.name, "value")
+        let fresh = R2Engine()
+        defer { fresh.close() }
+        let reopened = try await fresh.open(binary, restoring: saved)
+        XCTAssertTrue(reopened.warnings.isEmpty, "\(reopened.warnings)")
+        let restoredCaller = try await fresh.decompile(at: caller.address, using: .kuna)
+        XCTAssertEqual(restoredCaller.code, model.pseudocode)
+        let restoredCallee = try await fresh.decompile(at: callee.address, using: .kuna)
+        let parameter = try XCTUnwrap(restoredCallee.kunaTargets.first { $0.storage == .parameter(0) })
+        XCTAssertEqual(parameter.name, "value")
+        let reopenedSource = try FunctionDeclaration(await fresh.prototypeSource(for: callee, using: .kuna))
+        XCTAssertEqual(reopenedSource.parameters.first?.type, "unsigned char")
+        if reopened.info.decompilers.contains(.r2ghidra) {
+            let ghidra = try await fresh.decompile(at: callee.address, using: .r2ghidra)
+            XCTAssertTrue(ghidra.code.contains("_is_digit(unsigned char value)"), ghidra.code)
+        }
+    }
+
+    @MainActor
+    func testKunaRenameAndRetypeMergedLocalAfterTypingArgv() async throws {
+        let original = DecompilerBackend.preferred
+        let model = Workspace()
+        defer {
+            model.closeFile()
+            DecompilerBackend.preferred = original
+        }
+        let (loaded, binary, document) = try await loadKunaWordCount(into: model)
         try XCTSkipUnless(loaded.arch == "arm64", "WordCount's merged local is specific to ARM64.")
         let function = try XCTUnwrap(loaded.function(at: loaded.entry))
-        model.info = loaded
-        model.binary = binary
-        model.database = try Database(binary: binary)
-        model.databaseURL = document
         model.address = function.address
         model.selectDecompiler(.kuna)
         model.show(.pseudo)

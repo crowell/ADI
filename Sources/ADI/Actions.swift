@@ -38,6 +38,13 @@ extension Workspace {
         !loadingViews.contains(.pseudo) && viewErrors[.pseudo] == nil
     }
 
+    // A Kuna spelling alone can be a local call or an unresolved import.
+    // Only offer N and Y when the annotated address is a known function entry.
+    func editableFunction(_ token: VariableReference) -> FunctionInfo? {
+        guard canEditPseudocode, decompiler == .r2ghidra || token.address != nil else { return nil }
+        return info?.functionTarget(token)
+    }
+
     private func renameTarget(at explicit: UInt64?) -> (Dialog, UInt64)? {
         if explicit == nil, tab == .types, let key = selectedTypeMember {
             return (.renameMember(key), address)
@@ -49,8 +56,7 @@ extension Workspace {
                 return (.renameMember(member), function?.address ?? address)
             }
             if let token = selectedFunction {
-                guard decompiler == .r2ghidra || token.address != nil,
-                      let target = info?.functionTarget(token) else { return nil }
+                guard let target = editableFunction(token) else { return nil }
                 return (.rename, target.address)
             }
             if let selectedVariable {
@@ -88,11 +94,10 @@ extension Workspace {
            selectedStackName == nil, selectedRegister == nil { return nil }
         if tab == .pseudo {
             guard canEditPseudocode else { return nil }
+            if let selectedFunction { return editableFunction(selectedFunction) }
             if decompiler == .kuna {
-                guard selectedFunction == nil, let selectedVariable,
-                      pseudoReferences[selectedVariable]?.isEmpty == false else { return nil }
+                guard let selectedVariable, pseudoReferences[selectedVariable]?.isEmpty == false else { return nil }
             }
-            if let selectedFunction { return info?.functionTarget(selectedFunction) }
         }
         return function
     }

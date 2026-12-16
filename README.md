@@ -3,7 +3,7 @@
 
 ADI uses radare2 for disassembly and [r2ghidra or Kuna](docs/USAGE.md#choose-a-decompiler) for pseudocode. It runs on macOS with SwiftUI and on Linux and Windows x64 with [QtSwiftUI](https://github.com/crowell/QtSwiftUI).
 
-[Install Kuna](BUILDING.md#optional-kuna-decompiler) and select it in the status bar. Press **N** to rename a local or argument, **Y** to set its type, or **X** on a struct field to find reads and writes across functions. ADI saves local names and types separately for each decompiler.
+[Install Kuna](BUILDING.md#optional-kuna-decompiler) and select it in the status bar. Press **N** to rename a local or argument, **Y** to set its type or [edit a called function’s prototype](docs/USAGE.md#edit-a-function-prototype), and **X** on a struct field to find reads and writes across functions. ADI saves local edits per decompiler and shares function prototypes between them.
 
 [Build for macOS](BUILDING.md#build-the-mac-app) · [Build for Linux](BUILDING.md#build-the-linux-app) · [Build for Windows](BUILDING.md#build-the-windows-app) · [User guide](docs/USAGE.md)
 

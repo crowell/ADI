@@ -39,7 +39,11 @@ extension LinuxWorkspace {
     }
 
     private var targetFunction: FunctionInfo? {
-        if let selectedCall { return info?.functionTarget(selectedCall) }
+        if let selectedCall {
+            // A spelling-only match can be an indirect call or a shadowing symbol.
+            guard decompiler != .kuna || selectedCall.address != nil else { return nil }
+            return info?.functionTarget(selectedCall)
+        }
         if let target = operand?.target {
             guard let item = info?.function(at: target), item.address == target else { return nil }
             return item
@@ -61,7 +65,7 @@ extension LinuxWorkspace {
                 error = "Select the base variable to rename it. Use Local Types to edit a struct field."
             } else if let variable, code?.references[variable]?.isEmpty == false {
                 prompt(.variable(variable), variable)
-            } else if selectedCall?.address != nil, let target = targetFunction {
+            } else if selectedCall != nil, let target = targetFunction {
                 prompt(.name(target), target.displayName)
             } else {
                 error = "Select a Kuna local, argument or resolved function to rename."
@@ -79,14 +83,21 @@ extension LinuxWorkspace {
 
     func setType() {
         guard let function, !loading, !renderFailed else { return }
-        let kuna = tab == .pseudo && decompiler == .kuna
+        let backend = decompiler
+        let kuna = tab == .pseudo && backend == .kuna
         let session = engine, site = address
         let variable = self.variable, stack = stackName, register = operand, target = targetFunction
         let called = selectedCall != nil
         let kunaTargets = kuna ? code?.kunaTargets : nil
-        if kuna && (variable == nil || called || kunaTargets == nil) {
-            error = "Select a Kuna local or argument to set its type."
-            return
+        if kuna {
+            if called && target == nil {
+                error = "Kuna could not resolve the selected function."
+                return
+            }
+            if !called && (variable == nil || kunaTargets == nil) {
+                error = "Select a Kuna local, argument or resolved function to set its type."
+                return
+            }
         }
         searchTask?.cancel()
         searchTask = Task {
@@ -108,8 +119,8 @@ extension LinuxWorkspace {
                     }
                     item = match
                 } else if let target, member == nil {
-                    let source = await session.prototypeSource(for: target)
-                    guard session === engine, address == site, !Task.isCancelled else { return }
+                    let source = await session.prototypeSource(for: target, using: backend)
+                    guard session === engine, address == site, decompiler == backend, !Task.isCancelled else { return }
                     prompt(.prototype(target), source)
                     return
                 } else { throw TypeIssue("Select a function, variable or ARM64 register.") }
@@ -153,6 +164,10 @@ extension LinuxWorkspace {
                         ?? refs.first { $0.address == address } ?? refs.first
                     code = update.code
                     select(PseudocodeSelection(variable: selected?.name, reference: selected), at: address)
+                } else if case .prototype(let target) = edit, tab == .pseudo, decompiler == .kuna,
+                          selectedCall?.address == target.address {
+                    // Stay at the call site. Rebind the token when the new pseudocode arrives.
+                    render()
                 } else {
                     select(address)
                     render()
@@ -204,7 +219,9 @@ extension LinuxWorkspace {
             let result = try await engine.renameMember(key, to: value, edits: database?.typeEdits ?? TypeEdits())
             database?.typeEdits = result.edits
         case .prototype(let target):
-            try await prototype(value, at: target.address)
+            let caller = decompiler == .kuna && tab == .pseudo && selectedCall?.access == .read
+                && selectedCall?.address == target.address ? start : nil
+            try await prototype(value, at: target.address, using: decompiler, caller: caller)
         case .declaration(let name):
             var edits = database?.typeEdits ?? TypeEdits()
             if let name { edits.declarations = try edits.updating(LocalDeclaration(value), replacing: name) }
@@ -220,8 +237,9 @@ extension LinuxWorkspace {
         return nil
     }
 
-    private func prototype(_ value: String, at target: UInt64) async throws {
-        let result = try await engine.updatePrototype(value, at: target)
+    private func prototype(_ value: String, at target: UInt64, using backend: DecompilerBackend = .r2ghidra,
+                           caller: UInt64? = nil) async throws {
+        let result = try await engine.updatePrototype(value, at: target, using: backend, caller: caller)
         if let i = info?.functions.firstIndex(where: { $0.address == target }) {
             info?.functions[i].signature = result.displayed
         }
@@ -229,6 +247,7 @@ extension LinuxWorkspace {
         edits.signatures[target] = result.source
         database?.typeEdits = edits
         database?.setVariableNames(result.edits, at: target)
+        if let kunaEdits = result.kunaEdits { database?.setKunaEdits(kunaEdits, at: target) }
     }
 
     private func assign(_ item: TypeTarget, type: String, at start: UInt64) async throws {

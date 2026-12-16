@@ -68,6 +68,40 @@ final class DecompilerSelectionTests: XCTestCase {
     }
 
     @MainActor
+    func testKunaPrototypeEditorRequiresAResolvedFunctionToken() async {
+        let previous = DecompilerBackend.preferred
+        let model = workspace(kuna: true)
+        defer {
+            model.close()
+            DecompilerBackend.preferred = previous
+        }
+        model.selectDecompiler(.kuna)
+        // A matching name or a PC inside a function is not a verified call target.
+        for address in [nil, UInt64(0x204)] {
+            let call = VariableReference(name: "helper", line: 1, column: 2, address: address, access: .read)
+            model.select(PseudocodeSelection(function: call), at: 0x104)
+            model.setType()
+            XCTAssertNil(model.searchTask)
+            XCTAssertNil(model.edit)
+        }
+        let calls = [
+            VariableReference(name: "helper", line: 1, column: 2, address: 0x200, access: .read),
+            VariableReference(name: "main", line: 0, column: 4, address: 0x100, access: .declaration)
+        ]
+        for token in calls {
+            model.select(PseudocodeSelection(function: token), at: token.line == 0 ? 0x100 : 0x104)
+            model.setType()
+            await model.searchTask?.value
+            guard case .prototype(let target) = model.edit else { return XCTFail("Missing prototype editor") }
+            XCTAssertEqual(target.address, token.address)
+            XCTAssertTrue(model.text.contains(token.name))
+            XCTAssertEqual(model.selectedCall, token)
+            XCTAssertTrue(model.history.previous.isEmpty)
+            model.dismiss()
+        }
+    }
+
+    @MainActor
     func testKunaNamesBelongToAnnotatedVariablesAndNotFields() async throws {
         let previous = DecompilerBackend.preferred
         let model = workspace(kuna: true)
