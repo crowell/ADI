@@ -14,6 +14,18 @@ Follow the [native Linux build instructions](../BUILDING.md#build-the-linux-app)
 - Click **Float** or drop a pane in the middle of the workspace to detach it. Move the window by its system title bar. Drag the inner header back onto a highlighted area to dock there, or click **Dock** to return to the previous group. Right-click a title for all docking destinations.
 - **Ctrl+F** focuses the function filter. **Ctrl+L** focuses the r2 console. The toolbar’s **Output** button hides or reveals the console.
 
+#### Remember a desktop
+
+ADI automatically remembers your last layout. Leave detached windows open when you quit with **Ctrl+Q** or close the main window. The next time you open a binary, ADI reopens those windows and restores their sizes, tab order, active tabs, split sizes, Output visibility, graph or text mode, and zoom. Closing an individual detached window docks its pane.
+
+Use the **Desktop** menu at the right end of the toolbar to keep a preferred arrangement.
+
+- **Save Desktop** makes the current layout your startup layout. Later changes are temporary until you save again.
+- **Restore Saved Desktop** brings the saved layout back immediately, keeping your current address.
+- **Restore Default Desktop** clears the saved arrangement, docks all panes, resets the splits and resumes automatic saving.
+
+Desktop settings apply across binaries and live in `$XDG_CONFIG_HOME/ADI/desktop.json`, usually `~/.config/ADI/desktop.json`. On Wayland the compositor may choose window positions.
+
 ### macOS
 
 In **ADI View-A**, press **F5** on a function, then **⇧⌘D** to float **Pseudocode-A**. You can keep the graph in the main window and move the C listing to another display. Select a different function to follow it in both views. The hex view shares the same selection down to the individual byte.

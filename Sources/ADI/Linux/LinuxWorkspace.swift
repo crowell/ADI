@@ -12,10 +12,26 @@ final class LinuxWorkspace {
     var engine = R2Engine()
     let debugger = DebugSession()
     var address: UInt64 = 0
-    private(set) var tab = Subview.disassembly
-    var layout = TabLayout()
-    var graph = true
-    var zoom: CGFloat = 1
+    var desktop = DesktopLayout() {
+        didSet {
+            if desktop != oldValue { scheduleDesktopSave() }
+        }
+    }
+    private(set) var desktopSaved = false
+    private(set) var closing = false
+    @ObservationIgnored private let desktopURL: URL?
+    @ObservationIgnored private var desktopSave: Task<Void, Never>?
+    @ObservationIgnored private var desktopWarning: String?
+    var tab: Subview { desktop.tab }
+    var layout: TabLayout { desktop.layout }
+    var graph: Bool {
+        get { desktop.graph }
+        set { desktop.graph = newValue }
+    }
+    var zoom: CGFloat {
+        get { desktop.zoom }
+        set { desktop.zoom = newValue }
+    }
     var history = NavigationHistory()
     var blocks: [BasicBlock] = []
     var instructions: [Instruction] = []
@@ -54,6 +70,18 @@ final class LinuxWorkspace {
     @ObservationIgnored private var pending: R2Engine?
     @ObservationIgnored private var renderTask: Task<Void, Never>?
 
+    init(desktopURL: URL? = nil) {
+        self.desktopURL = desktopURL
+        guard let desktopURL, FileManager.default.fileExists(atPath: desktopURL.path) else { return }
+        do {
+            let saved = try DesktopSettings.read(from: desktopURL)
+            desktop = saved.desktop
+            desktopSaved = saved.pinned
+        } catch {
+            desktopWarning = "Could not restore the desktop. Using the default layout."
+        }
+    }
+
     var function: FunctionInfo? { info?.function(at: address) }
     var location: Location { Location(address: address, tab: tab) }
     var active: Bool { info != nil && opening == nil }
@@ -91,6 +119,8 @@ final class LinuxWorkspace {
     }
 
     func close() {
+        closing = true
+        if desktopSave != nil { writeDesktop(pinned: false) }
         cancelOpen()
         dismiss()
         renderTask?.cancel()
@@ -125,6 +155,7 @@ final class LinuxWorkspace {
                 binary = path
                 database = edits
                 document = source
+                let firstOpen = info == nil
                 info = loaded
                 history = NavigationHistory()
                 tables = [:]
@@ -140,6 +171,10 @@ final class LinuxWorkspace {
                 logs = []
                 log("Loaded \(path.lastPathComponent)   ·   \(loaded.format)   ·   \(loaded.arch)   ·   \(loaded.functions.count) functions")
                 log(loaded.hasDecompiler ? "radare2 analysis complete. r2ghidra loaded." : "radare2 analysis complete. Install r2ghidra for pseudocode.")
+                if let desktopWarning {
+                    log(desktopWarning)
+                    self.desktopWarning = nil
+                }
                 warnings.forEach(log)
                 debugger.reset()
                 debugger.breakpoints = edits.breakpoints ?? []
@@ -149,8 +184,16 @@ final class LinuxWorkspace {
                 }
                 pending = nil
                 opening = nil
-                graph = true
-                navigate(loaded.entry, in: .disassembly, record: false)
+                if firstOpen || desktopSaved {
+                    // Navigating to disassembly would replace a restored tab.
+                    select(loaded.entry)
+                    render()
+                } else {
+                    // Opening a different file in this session still starts
+                    // at its entry in the graph, with the current splits.
+                    graph = true
+                    navigate(loaded.entry, in: .disassembly, record: false)
+                }
             } catch {
                 session.close()
                 guard !Task.isCancelled else { return }
@@ -162,29 +205,29 @@ final class LinuxWorkspace {
     }
 
     func activate(_ view: Subview) {
-        layout.activate(.view(view))
+        desktop.layout.activate(.view(view))
         if tab != view {
-            tab = view
+            desktop.tab = view
             select(address)
         }
     }
 
     func place(_ panel: DockPanel, at drop: TabDrop?) {
         let before = layout.visible
-        if let drop { layout.place(panel, at: drop) }
-        else { layout.dock(panel) }
+        if let drop { desktop.layout.place(panel, at: drop) }
+        else { desktop.layout.dock(panel) }
         reconcile(before, selecting: panel.view)
     }
 
     func reveal(_ panel: DockPanel) {
         let before = layout.visible
-        layout.activate(panel)
+        desktop.layout.activate(panel)
         reconcile(before, selecting: panel.view)
     }
 
     func hideOutput() {
         let before = layout.visible
-        layout.outputVisible = false
+        desktop.layout.outputVisible = false
         reconcile(before)
     }
 
@@ -195,6 +238,56 @@ final class LinuxWorkspace {
         if let view { activate(view) }
         else if !visible.contains(tab) { activate(layout.primary) }
         if before != visible { render() }
+    }
+
+    // Coalesce resize events. A manually saved desktop stays fixed until the
+    // user saves again or restores defaults, matching the Mac desktop commands.
+    private func scheduleDesktopSave() {
+        guard desktopURL != nil, !desktopSaved, !closing, info != nil else { return }
+        desktopSave?.cancel()
+        desktopSave = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            self?.writeDesktop(pinned: false)
+        }
+    }
+
+    private func writeDesktop(pinned: Bool) {
+        guard let desktopURL else { return }
+        desktopSave?.cancel()
+        desktopSave = nil
+        do {
+            try DesktopSettings(desktop, pinned: pinned).write(to: desktopURL)
+            desktopSaved = pinned
+            if pinned { log("Saved desktop for future sessions.") }
+        } catch {
+            self.error = "Could not save the desktop. \(error.localizedDescription)"
+        }
+    }
+
+    func saveDesktop() { writeDesktop(pinned: true) }
+
+    func restoreDesktop() {
+        guard let desktopURL, desktopSaved else { return }
+        do {
+            let saved = try DesktopSettings.read(from: desktopURL)
+            applyDesktop(saved.desktop)
+            log("Restored the saved desktop.")
+        } catch {
+            self.error = "Could not restore the desktop. \(error.localizedDescription)"
+        }
+    }
+
+    func resetDesktop() {
+        applyDesktop(DesktopLayout(mainWindow: desktop.mainWindow))
+        writeDesktop(pinned: false)
+        log("Restored the default desktop.")
+    }
+
+    private func applyDesktop(_ value: DesktopLayout) {
+        desktop = value
+        focusRequest = nil
+        select(address)
+        render()
     }
 
     func select(_ value: UInt64, _ token: AssemblyToken? = nil, in source: Subview? = nil) {

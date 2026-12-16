@@ -133,7 +133,7 @@ Use **Open** to select another binary or an `.adi` database. You can also supply
 
 ![WordCount on Linux with a control-flow graph, pseudocode and hex bytes showing the same instruction](docs/linux.png)
 
-Press **Space** to switch between graph and text, or **F5** for pseudocode. To recreate this layout, drag **Pseudocode-A** to the upper right and **Hex View-1** to the lower right. Drag the dividers to resize them. You can also [move or detach Functions and Output](docs/USAGE.md#linux).
+Press **Space** to switch between graph and text, or **F5** for pseudocode. To recreate this layout, drag **Pseudocode-A** to the upper right and **Hex View-1** to the lower right. Drag the dividers to resize them. You can also [move or detach Functions and Output](docs/USAGE.md#linux). ADI remembers the layout automatically. Use [Desktop → Save Desktop](docs/USAGE.md#remember-a-desktop) to keep a fixed startup layout.
 
 ### Verify the setup
 

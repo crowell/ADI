@@ -1,5 +1,5 @@
 {
-  "originHash" : "948c82589cd193bbeba700ddd3e8aa45fdba450817ac3c7020e0cae0fa52e553",
+  "originHash" : "475ef88ec4abf1c81caacdb464cbde396fc1772506fa354f967a2ae9d9e89aa0",
   "pins" : [
     {
       "identity" : "opencombine",
@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/crowell/QtSwiftUI.git",
       "state" : {
-        "revision" : "6f489368812aa4a523e62782516c6a62c4a1d577"
+        "revision" : "52c2c573b30c894671eb238b911fa8185c931f22"
       }
     },
     {

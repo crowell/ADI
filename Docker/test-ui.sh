@@ -2,7 +2,9 @@
 # Run inside the test image. Each run owns its X server, clipboard and database.
 set -eu
 if [ "${1:-}" != "--inside-xvfb" ]; then
-    exec xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" sh "$0" --inside-xvfb
+    # Keep xvfb-run out of PID 1 so it receives Xvfb's readiness signal.
+    xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" sh "$0" --inside-xvfb
+    exit
 fi
 
 home=$(mktemp -d)
@@ -148,3 +150,48 @@ if [ "$(timeout 3 xclip -selection clipboard -o)" != count_char ]; then
 fi
 kill -0 "$app"
 echo "ADI UI passed: independent splits, detached Functions and Output, console input and docking"
+
+# Rearrange the desktop, then quit with two independent native windows.
+# Move Local Types to the first tab and give the right splits custom sizes.
+xdotool mousemove 897 263 mousedown 1 sleep 0.1 mousemove 845 263 sleep 0.15 \
+        mousemove 798 263 sleep 0.2 mouseup 1 sleep 0.3
+xdotool mousemove 1110 382 mousedown 1 sleep 0.1 mousemove 1110 420 sleep 0.15 \
+        mousemove 1110 457 sleep 0.2 mouseup 1 sleep 0.3
+xdotool mousemove 381 101 mousedown 1 sleep 0.1 mousemove 337 101 sleep 0.15 \
+        mousemove 292 101 sleep 0.2 mouseup 1 sleep 0.4
+xdotool mousemove 240 102 click 1
+window_count 2
+functions=$(xdotool search --onlyvisible --name '^ADI$' | grep -vx "$window")
+xdotool windowsize "$functions" 490 480 windowmove "$functions" 220 122 sleep 0.4
+xdotool mousemove 1297 699 click 1
+window_count 3
+console=$(xdotool search --onlyvisible --name '^ADI$' | grep -vx "$window" | grep -vx "$functions")
+xdotool windowsize "$console" 590 231 windowmove "$console" 725 465 sleep 0.4
+xdotool windowsize "$window" 1390 855 windowmove "$window" 20 27 sleep 0.6
+xdotool windowfocus --sync "$window" sleep 0.3 mousemove --window "$window" 46 101 click 1 sleep 0.2 key ctrl+q
+window_count 0
+wait "$app"
+
+: >"$home/requests"
+ADI_R2="$home/r2" /src/.build/debug/ADI --sample &
+app=$!
+window_count 3
+wait_for_request tfj
+wait_for_request "pdgj @"
+wait_for_request "pxj "
+python3 - <<'PY'
+import json, os, pathlib, subprocess
+settings = pathlib.Path(os.environ["XDG_CONFIG_HOME"]) / "ADI/desktop.json"
+desktop = json.loads(settings.read_text())["desktop"]
+assert desktop["tab"] == desktop["layout"]["order"][0] == "Local Types"
+sizes = iter(desktop["sizes"])
+assert dict(zip(sizes, sizes)) == {"Right": 519, "Lower right": 219}
+windows = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^ADI$"], text=True)
+frames = set()
+for window in windows.split():
+    rows = subprocess.check_output(["xdotool", "getwindowgeometry", "--shell", window], text=True)
+    frame = dict(row.split("=") for row in rows.splitlines())
+    frames.add(tuple(int(frame[key]) for key in ("X", "Y", "WIDTH", "HEIGHT")))
+assert frames == {(20, 27, 1390, 855), (220, 122, 490, 480), (725, 465, 590, 231)}, frames
+print("ADI UI passed: restored tab order, active view, splits and independent window frames after restart")
+PY

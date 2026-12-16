@@ -87,3 +87,40 @@ struct TabLayout: Equatable {
         }
     }
 }
+
+extension TabLayout: Codable {
+    init(from decoder: Decoder) throws {
+        let state = try decoder.container(keyedBy: CodingKeys.self)
+        layout = try state.decode(DockLayout.self, forKey: .layout)
+        order = try state.decode([Subview].self, forKey: .order)
+        previous = try state.decode([DockSite: DockPanel].self, forKey: .previous)
+        outputHidden = try state.decode(Bool.self, forKey: .outputHidden)
+
+        let saved = Set(order)
+        guard saved.count == order.count, !main.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .order, in: state,
+                debugDescription: "The desktop needs unique tabs and at least one central tab.")
+        }
+
+        // Hidden Output still owns a dock. A previous selection can have
+        // moved since it was active, but a current selection must belong here.
+        let supported = Set(panels + [.output])
+        func valid(_ panel: DockPanel, at site: DockSite) -> Bool {
+            supported.contains(panel) && (site != .center || panel.view != nil)
+        }
+        guard layout.placements.allSatisfy({ valid($0.key, at: $0.value) }),
+              outputVisible || site(of: .output) != .floating,
+              Set(layout.returnSites.keys) == floating,
+              layout.returnSites.allSatisfy({ $0.value != .floating && valid($0.key, at: $0.value) }),
+              layout.selected.allSatisfy({ site, panel in
+                  site != .floating && valid(panel, at: site) && layout.site(of: panel) == site
+              }),
+              previous.allSatisfy({ $0.key != .floating && valid($0.value, at: $0.key) }) else {
+            throw DecodingError.dataCorruptedError(forKey: .layout, in: state,
+                debugDescription: "The desktop contains invalid pane placements or selections.")
+        }
+
+        // A new release can add views without disturbing saved tab slots.
+        order += Subview.allCases.filter { !saved.contains($0) }
+    }
+}

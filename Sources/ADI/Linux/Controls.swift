@@ -6,15 +6,21 @@ struct Toolbar: View {
     let focusFunctions: () -> Void
     let toggleOutput: () -> Void
     private var debug: DebugSession { model.debugger }
-    private func action(_ label: String, _ hint: String, _ perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
-            Text(label).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.dark)
-                .padding(.horizontal, 7).frame(height: 27).background(Color.white)
-        }.buttonStyle(.plain).help(hint)
-    }
 
     var body: some View {
-        HStack(spacing: 4) {
+        GeometryReader { proxy in
+            toolbar(compact: proxy.size.width < (debug.active ? 1160 : 1080))
+        }.frame(height: 41)
+    }
+
+    private func toolbar(compact: Bool) -> some View {
+        func action(_ label: String, _ hint: String, _ perform: @escaping () -> Void) -> some View {
+            Button(action: perform) {
+                Text(label).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.dark)
+                    .padding(.horizontal, compact ? 3 : 7).frame(height: 27).background(Color.white)
+            }.buttonStyle(.plain).help(hint)
+        }
+        return HStack(spacing: compact ? 2 : 4) {
             Text("ADI").font(.system(size: 17, weight: .bold)).foregroundStyle(Ink.blue).padding(.trailing, 6)
             action("Open", "Open binary or database (Ctrl+O)") { model.choosing = true }.disabled(debug.active)
             if model.active {
@@ -43,9 +49,15 @@ struct Toolbar: View {
                     action("Stop", "End session") { debug.stop() }
                 }
                 Spacer(minLength: 4)
-                Text(model.binary?.lastPathComponent ?? "").lineLimit(1)
+                if !compact { Text(model.binary?.lastPathComponent ?? "").lineLimit(1) }
                 action("Functions", "Find function (Ctrl+F)", focusFunctions)
                 action("Output", "Toggle output (Ctrl+L to focus)", toggleOutput)
+                Menu("Desktop") {
+                    Button("Save Desktop") { model.saveDesktop() }
+                    Button("Restore Saved Desktop") { model.restoreDesktop() }.disabled(!model.desktopSaved)
+                    Divider()
+                    Button("Restore Default Desktop") { model.resetDesktop() }
+                }.help(model.desktopSaved ? "Start with your saved desktop" : "Remember the last layout automatically")
             } else { Spacer() }
         }
         .padding(.horizontal, 8).frame(height: 41).background(Ink.bar)

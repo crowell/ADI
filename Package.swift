@@ -6,7 +6,7 @@ import PackageDescription
 // are Linux dependencies, and SwiftPM builds them with a Swift 6.2 toolchain.
 let dependencies: [Package.Dependency] = [
     .package(url: "https://github.com/crowell/QtSwiftUI.git",
-             revision: "6f489368812aa4a523e62782516c6a62c4a1d577")
+             revision: "52c2c573b30c894671eb238b911fa8185c931f22")
 ]
 let macUI = [
     "ADIApp", "About", "Actions", "AnalysisSheet", "CodeListing", "CodeStyle", "CodeViews",

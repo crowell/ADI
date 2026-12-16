@@ -1,18 +1,28 @@
-import SwiftUI
+@_spi(Qt) import SwiftUI
 import Foundation
 
 @main
 struct LinuxADI: App {
-    @State private var model = LinuxWorkspace()
+    @State private var model = LinuxWorkspace(desktopURL: DesktopSettings.file)
 
     var body: some Scene {
         Window("ADI", id: "main") { Desktop(model: model, floating: nil) }
             .defaultSize(width: 1320, height: 818)
+            .qtWindowGeometry(geometry(for: nil))
         WindowGroup("ADI", id: "panel", for: DockPanel.self) { panel in
             if let view = panel.wrappedValue { Desktop(model: model, floating: view) }
         }
         .defaultLaunchBehavior(.suppressed)
         .defaultSize(width: 810, height: 570)
+        .qtWindowGeometry(for: DockPanel.self) { panel in geometry(for: panel) }
+    }
+
+    private func geometry(for panel: DockPanel?) -> Binding<Data?> {
+        Binding(get: { model.desktop[window: panel] }, set: { value in
+            guard !model.closing, value != model.desktop[window: panel] else { return }
+            if let panel, model.layout.site(of: panel) != .floating { return }
+            model.desktop[window: panel] = value
+        })
     }
 }
 
@@ -33,7 +43,6 @@ struct Desktop: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var preview: DockPreview?
-    @State private var sizes = [DockSite: CGFloat]()
     @FocusState private var filterFocus: Bool
     @FocusState private var tableFocus: Subview?
     @FocusState private var consoleFocus: Bool
@@ -80,12 +89,19 @@ struct Desktop: View {
         .onAppear { if floating == nil { model.start() } }
         .onDisappear {
             if let floating {
-                if model.layout.floating.contains(floating) { model.place(floating, at: nil) }
+                // During application shutdown Qt can close the hosts in any
+                // order. Only a user closing an individual pane should dock it.
+                Task { @MainActor in
+                    if !model.closing && model.layout.floating.contains(floating) {
+                        model.place(floating, at: nil)
+                    }
+                }
             } else {
                 let panels = model.layout.floating
-                model.layout = TabLayout()
-                for panel in panels { dismissWindow(id: "panel", value: panel) }
                 model.close()
+                Task { @MainActor in
+                    for panel in panels { dismissWindow(id: "panel", value: panel) }
+                }
             }
         }
     }
@@ -110,6 +126,19 @@ struct Desktop: View {
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { start }
+        }
+        .onChange(of: model.info == nil ? [] : model.layout.floating) { previous, next in
+            // Wait for a successful open. Never launch detached tools over the
+            // welcome screen, or tear them down when opening another binary.
+            Task { @MainActor in
+                guard !model.closing else { return }
+                for panel in previous.subtracting(next) where !model.layout.floating.contains(panel) {
+                    dismissWindow(id: "panel", value: panel)
+                }
+                for panel in model.layout.panels(at: .floating) where !previous.contains(panel) {
+                    openWindow(id: "panel", value: panel)
+                }
+            }
         }
         .fileImporter(isPresented: $workspace.choosing, allowedContentTypes: [.data]) { result in
             do { model.open(try result.get()) } catch { model.error = error.localizedDescription }
@@ -174,8 +203,9 @@ struct Desktop: View {
     }
 
     private var surface: some View {
-        GeometryReader { proxy in
-            let geometry = DockGeometry(size: proxy.size, layout: model.layout, sizes: sizes)
+        @Bindable var workspace = model
+        return GeometryReader { proxy in
+            let geometry = DockGeometry(size: proxy.size, layout: model.layout, sizes: model.desktop.sizes)
             let receiver = FloatingDockDrop(floating: model.layout.floating, geometry: geometry,
                                             count: model.layout.main.count, preview: $preview, move: move)
             ZStack(alignment: .topLeading) {
@@ -186,7 +216,7 @@ struct Desktop: View {
                             .offset(x: frame.minX, y: frame.minY)
                     }
                     if let frame = geometry.dividers[site] {
-                        DockDivider(site: site, geometry: geometry, sizes: $sizes)
+                        DockDivider(site: site, geometry: geometry, sizes: $workspace.desktop.sizes)
                             .frame(width: frame.width, height: frame.height)
                             .offset(x: frame.minX, y: frame.minY)
                     }
@@ -204,7 +234,7 @@ struct Desktop: View {
     private func hint(for panel: DockPanel, at site: DockSite, size: CGSize) -> some View {
         var next = model.layout
         next.place(panel, at: .site(site))
-        let geometry = DockGeometry(size: size, layout: next, sizes: sizes)
+        let geometry = DockGeometry(size: size, layout: next, sizes: model.desktop.sizes)
         let fallback = CGRect(origin: .zero, size: size).insetBy(dx: size.width * 0.28, dy: size.height * 0.27)
         return DockHint(site: site, rect: geometry.frames[site] ?? fallback)
     }
@@ -282,10 +312,7 @@ struct Desktop: View {
         // delivering the pointer event before removing its source pane.
         Task { @MainActor in
             guard model.active else { return }
-            let wasFloating = model.layout.floating.contains(panel)
             model.place(panel, at: drop)
-            if model.layout.floating.contains(panel) { openWindow(id: "panel", value: panel) }
-            else if wasFloating { dismissWindow(id: "panel", value: panel) }
         }
     }
 
@@ -298,10 +325,7 @@ struct Desktop: View {
 
     private func toggleOutput() {
         let site = model.layout.site(of: .output)
-        if site == .floating {
-            dismissWindow(id: "panel", value: DockPanel.output)
-            model.hideOutput()
-        } else if model.layout.active(at: site) == .output {
+        if site == .floating || model.layout.active(at: site) == .output {
             model.hideOutput()
         } else { focus(.output) }
     }
@@ -434,6 +458,7 @@ struct Desktop: View {
         if event.modifiers.contains(.control) {
             switch key {
             case "o": model.choosing = true
+            case "q" where !model.saving: dismissWindow(id: "main")
             case "l": focus(.output)
             case "f": focus(.functions)
             case "s": model.saveAs()

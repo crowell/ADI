@@ -84,6 +84,66 @@ final class LinuxEngineSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testDesktopResumesWithoutOverridingSelectionsAndRespectsManualSave() async throws {
+        let binary = try compileWordCount()
+        let file = binary.deletingLastPathComponent().appending(path: "settings/desktop.json")
+        func launch() async throws -> LinuxWorkspace {
+            let workspace = LinuxWorkspace(desktopURL: file)
+            workspace.open(binary)
+            for _ in 0..<500 {
+                if workspace.opening == nil && workspace.loadingViews.isEmpty {
+                    XCTAssertTrue(workspace.active, workspace.error)
+                    return workspace
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw TypeIssue("Timed out opening the sample.")
+        }
+
+        let first = try await launch()
+        first.place(.view(.strings), at: .index(0))
+        first.place(.view(.pseudo), at: .site(.right))
+        first.place(.view(.hex), at: .site(.rightLower))
+        first.place(.functions, at: .site(.floating))
+        first.place(.output, at: .site(.floating))
+        first.desktop.sizes = [.left: 215, .right: 375, .leftLower: 234, .rightLower: 165, .bottom: 153]
+        first.desktop[window: nil] = Data([1, 2])
+        first.desktop[window: .functions] = Data([3, 4])
+        first.desktop[window: .output] = Data([5, 6])
+        first.graph = false
+        first.zoom = 1.3
+        let arranged = first.desktop
+        first.close() // close before the delayed autosave fires
+
+        let second = try await launch()
+        XCTAssertEqual(second.desktop, arranged)
+        XCTAssertEqual(second.layout.primary, .strings)
+        XCTAssertEqual(second.tab, .hex)
+        XCTAssertFalse(second.bytes.isEmpty)
+        XCTAssertNotNil(second.code)
+        XCTAssertFalse(try XCTUnwrap(second.tables[.strings]).isEmpty)
+        XCTAssertFalse(second.desktopSaved)
+        second.hideOutput()
+        second.saveDesktop()
+        let pinned = second.desktop
+        second.place(.functions, at: nil)
+        second.restoreDesktop()
+        XCTAssertEqual(second.desktop, pinned)
+        second.place(.view(.pseudo), at: nil)
+        second.close()
+
+        let third = try await launch()
+        XCTAssertTrue(third.desktopSaved)
+        XCTAssertEqual(third.desktop, pinned)
+        third.resetDesktop()
+        third.close()
+        let reset = LinuxWorkspace(desktopURL: file)
+        XCTAssertFalse(reset.desktopSaved)
+        XCTAssertEqual(reset.desktop, DesktopLayout(mainWindow: arranged.mainWindow))
+        reset.close()
+    }
+
+    @MainActor
     func testDesktopSelectionAndDatabaseRoundTrip() async throws {
         let binary = try compileWordCount()
         let workspace = LinuxWorkspace()
