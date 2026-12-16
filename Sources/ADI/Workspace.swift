@@ -139,37 +139,7 @@ final class Workspace {
             do {
                 let (url, edits, documentURL) = try await Task.detached { try Database.open(input) }.value
                 try Task.checkCancellation()
-                var loaded = try await newEngine.open(url)
-                var warnings = [String]()
-                for (address, name) in edits.names {
-                    try Task.checkCancellation()
-                    guard let index = loaded.functions.firstIndex(where: { $0.address == address }) else { continue }
-                    do {
-                        try await newEngine.rename(at: address, to: name)
-                        loaded.renameFunction(index, to: name)
-                    } catch { warnings.append(error.localizedDescription) }
-                }
-                var restoredStrings: [SymbolRow]?
-                if let labels = edits.stringNames, !labels.isEmpty {
-                    try Task.checkCancellation()
-                    warnings += try await newEngine.restoreStringNames(labels)
-                    restoredStrings = try await newEngine.strings()
-                }
-                if let types = edits.typeEdits {
-                    warnings += await newEngine.restoreTypes(types, info: &loaded)
-                }
-                if let names = edits.stackNames {
-                    warnings += await newEngine.restoreStackNames(names)
-                }
-                if let names = edits.variableNames {
-                    warnings += try await newEngine.restoreVariableNames(names, info: &loaded)
-                }
-                for (address, comment) in edits.comments {
-                    try Task.checkCancellation()
-                    do { try await newEngine.comment(at: address, text: comment) }
-                    catch { warnings.append(error.localizedDescription) }
-                }
-                try Task.checkCancellation()
+                let (loaded, restoredStrings, warnings) = try await newEngine.open(url, restoring: edits)
                 let navigation = await Task.detached { [loaded] in AddressScale(info: loaded) }.value
                 try Task.checkCancellation()
                 closeFile()
@@ -736,20 +706,5 @@ final class Workspace {
         let table = try? await engine.strings()
         try Task.checkCancellation()
         if let table, strings?.count != table.count { strings = table }
-    }
-}
-
-extension BinaryInfo {
-    mutating func renameFunction(_ index: Int, to newName: String) {
-        let old = functions[index]
-        functions[index].name = newName
-        if let paren = old.signature.firstIndex(of: "("),
-           let range = old.signature[..<paren].range(of: old.name, options: .backwards),
-           old.signature[range.upperBound..<paren].allSatisfy({ $0.isWhitespace }) {
-            functions[index].signature.replaceSubrange(range, with: newName)
-        }
-        for row in symbols.indices where symbols[row].address == old.address && symbols[row].name == old.name {
-            symbols[row].name = newName
-        }
     }
 }

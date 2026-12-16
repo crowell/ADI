@@ -1,0 +1,70 @@
+#!/bin/sh
+# Run inside the test image. Each run owns its X server, clipboard and database.
+set -eu
+if [ "${1:-}" != "--inside-xvfb" ]; then
+    exec xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" sh "$0" --inside-xvfb
+fi
+
+home=$(mktemp -d)
+export HOME="$home" XDG_DATA_HOME="$home/data" XDG_CACHE_HOME="$home/cache"
+export XDG_CONFIG_HOME="$home/config" XDG_RUNTIME_DIR="$home/run"
+export QT_QPA_PLATFORM=xcb QT_SCALE_FACTOR=1
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+
+# Observe commands sent to the real backend. This also verifies that F5
+# actually requests decompilation, independent of the host architecture.
+export real_r2="$ADI_R2"
+cat >"$home/r2" <<'SH'
+#!/bin/sh
+tee -a "$HOME/requests" | "$real_r2" "$@"
+SH
+chmod +x "$home/r2"
+ADI_R2="$home/r2" /src/.build/debug/ADI --sample &
+app=$!
+trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; rm -rf "$home"' EXIT
+
+wait_for_request() {
+    for i in $(seq 1 150); do
+        if grep -qs "^$1" "$home/requests"; then
+            sleep 0.4  # Allow Qt to lay out the response.
+            return
+        fi
+        kill -0 "$app"
+        sleep 0.1
+    done
+    echo "Timed out waiting for $1" >&2
+    exit 1
+}
+
+wait_for_request "agfj @"
+window=$(timeout 5 xdotool search --sync --onlyvisible --name '^ADI$')
+xdotool windowfocus --sync "$window" mousemove --window "$window" 680 102 click 1
+wait_for_request tfj
+xdotool mousemove --window "$window" 368 136 click 1 type --delay 60 xnyg
+xdotool key ctrl+a ctrl+c
+if [ "$(timeout 3 xclip -selection clipboard -o)" != xnyg ]; then
+    echo "Local Types filter did not keep the shortcut keys" >&2
+    exit 1
+fi
+
+: >"$home/requests"
+xdotool mousemove --window "$window" 330 102 click 1
+wait_for_request "agfj @"
+: >"$home/requests"
+xdotool key F5
+wait_for_request "pdgj @"
+xdotool key semicolon sleep 0.3 type --delay 40 "adi ui check"
+xdotool key Return
+
+python3 - <<'PY'
+import json, os, pathlib, time
+folder = pathlib.Path(os.environ["XDG_DATA_HOME"]) / "ADI/Databases"
+for _ in range(100):
+    for path in folder.glob("*.adi"):
+        saved = json.loads(path.read_text())
+        if saved["path"] == os.environ["ADI_SAMPLE"] and "adi ui check" in saved["comments"]:
+            print("ADI UI passed: Local Types filter, F5, comment autosave")
+            raise SystemExit(0)
+    time.sleep(0.1)
+raise SystemExit("Comment was not saved for WordCount")
+PY

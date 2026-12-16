@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// A decompiler local within one function. Symbol IDs, varnode references and
 /// generated names are only meaningful inside one pdgx result.

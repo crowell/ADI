@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// Stock r2ghidra puts field ownership in pdgx, but byte ranges in pdgj.
 /// Replay just the markup for printed code and require both renderings to

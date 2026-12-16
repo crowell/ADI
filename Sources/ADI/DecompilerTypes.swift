@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 struct StackTypeEdit: Codable, Equatable, Sendable {
     let function: UInt64

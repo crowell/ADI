@@ -61,16 +61,17 @@ final class DebugSession {
     @ObservationIgnored private var cursorBreakpoint: UInt64?
     @ObservationIgnored private var revision = 0
     private var runtimeBase: UInt64?
+    private var imageBase: UInt64?
     private var mappings = [ClosedRange<UInt64>]()
 
     func staticAddress(for runtime: UInt64) -> UInt64? {
-        guard let runtimeBase, let imageBase = mappings.first?.lowerBound, runtime >= runtimeBase else { return nil }
+        guard let runtimeBase, let imageBase, runtime >= runtimeBase else { return nil }
         let (address, overflow) = imageBase.addingReportingOverflow(runtime - runtimeBase)
         return !overflow && mappings.contains(where: { $0.contains(address) }) ? address : nil
     }
 
     func runtimeAddress(for address: UInt64) -> UInt64? {
-        guard let runtimeBase, let imageBase = mappings.first?.lowerBound,
+        guard let runtimeBase, let imageBase, address >= imageBase,
               mappings.contains(where: { $0.contains(address) }) else { return nil }
         let (target, overflow) = runtimeBase.addingReportingOverflow(address - imageBase)
         return overflow ? nil : target
@@ -80,10 +81,15 @@ final class DebugSession {
         guard !active else { return }
         clearSnapshot()
         let target = binary.standardizedFileURL.resolvingSymlinksInPath()
-        guard target.isFileURL, info.format == "Mach-O", info.mapping(at: info.entry) != nil,
+        #if os(Linux)
+        let nativeFormat = "ELF"
+        #else
+        let nativeFormat = "Mach-O"
+        #endif
+        guard target.isFileURL, info.format == nativeFormat, info.mapping(at: info.entry) != nil,
               FileManager.default.isExecutableFile(atPath: target.path),
               (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
-            fail("Select a local executable Mach-O with a mapped entry point.")
+            fail("Select a local executable \(nativeFormat) with a mapped entry point.")
             return
         }
         let directory = workingDirectory ?? target.deletingLastPathComponent()
@@ -95,11 +101,15 @@ final class DebugSession {
         adapter = connection
         phase = .launching
         reason = "Starting \(target.lastPathComponent)"
-        // Autoanalysis adds scratch mappings below __TEXT. The module address
-        // reported by LLDB corresponds to the Mach-O header, not those ranges.
+        // LLDB's module base corresponds to the image header. ELF's first
+        // executable segment can begin several pages after it.
+        #if os(Linux)
+        imageBase = info.imageBase ?? info.mappings.first?.lowerBound
+        #else
         let text = info.sections.first { $0.name.contains(".__TEXT.") }?.address ?? info.entry
-        let imageBase = info.mapping(at: text)?.lowerBound ?? info.mapping(at: info.entry)?.lowerBound ?? info.entry
-        mappings = info.mappings.filter { $0.lowerBound >= imageBase }
+        imageBase = info.mapping(at: text)?.lowerBound ?? info.mapping(at: info.entry)?.lowerBound ?? info.entry
+        #endif
+        mappings = info.mappings
         entryBreakpoint = info.entry
         connection.onEvent = { [weak self, weak connection] event, body in
             guard let self, let connection, self.adapter === connection else { return }
@@ -118,7 +128,7 @@ final class DebugSession {
                 ])
                 guard adapter === connection else { return }
                 guard capabilities["supportsInstructionBreakpoints"] as? Bool == true else {
-                    throw DebugError("This Xcode LLDB adapter does not support instruction breakpoints.")
+                    throw DebugError("This LLDB adapter does not support instruction breakpoints.")
                 }
                 // LLDB suspends at the loader until configurationDone. Resolve the
                 // actual load address and install an entry breakpoint before resuming.
@@ -133,7 +143,7 @@ final class DebugSession {
                     guard let path = row["path"] as? String else { return false }
                     return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path == target.path
                 }
-                guard let base = module?.hexValue("addressRange") else {
+                guard let base = module?.addressValue("addressRange") else {
                     throw DebugError("LLDB could not resolve the executable’s load address.")
                 }
                 runtimeBase = base
@@ -266,6 +276,7 @@ final class DebugSession {
         pc = nil
         runtimePC = nil
         runtimeBase = nil
+        imageBase = nil
         mappings.removeAll()
         registers.removeAll()
         locals.removeAll()
@@ -342,7 +353,7 @@ final class DebugSession {
                     guard let id = row["id"] as? Int else { return nil }
                     let location = (row["source"] as? DAPObject)?["name"] as? String ?? ""
                     let line = row["line"] as? Int ?? 0
-                    let runtime = row.hexValue("instructionPointerReference")
+                    let runtime = row.addressValue("instructionPointerReference")
                     return DebugFrame(id: id, name: row["name"] as? String ?? "?", location: location +
                         (line > 0 && !location.isEmpty ? ":\(line)" : ""), address: runtime.flatMap(staticAddress),
                         runtimeAddress: runtime)
@@ -408,9 +419,11 @@ final class DebugSession {
 
 private extension Dictionary where Key == String, Value == Any {
     func rows(_ name: String) -> [DAPObject] { self[name] as? [DAPObject] ?? [] }
-    func hexValue(_ name: String) -> UInt64? {
+    func addressValue(_ name: String) -> UInt64? {
         guard let text = self[name] as? String else { return nil }
-        let digits = text.lowercased().hasPrefix("0x") ? text.dropFirst(2) : text[...]
-        return UInt64(digits.prefix(while: \.isHexDigit), radix: 16)
+        // Different LLDB adapters emit decimal or 0x-prefixed addresses.
+        let hexadecimal = text.lowercased().hasPrefix("0x")
+        let digits = (hexadecimal ? text.dropFirst(2) : text[...]).prefix(while: \.isHexDigit)
+        return UInt64(digits, radix: hexadecimal ? 16 : 10)
     }
 }

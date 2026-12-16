@@ -1,0 +1,32 @@
+{
+  "originHash" : "948c82589cd193bbeba700ddd3e8aa45fdba450817ac3c7020e0cae0fa52e553",
+  "pins" : [
+    {
+      "identity" : "opencombine",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/OpenCombine/OpenCombine.git",
+      "state" : {
+        "revision" : "8576f0d579b27020beccbccc3ea6844f3ddfc2c2",
+        "version" : "0.14.0"
+      }
+    },
+    {
+      "identity" : "qtswiftui",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/crowell/QtSwiftUI.git",
+      "state" : {
+        "revision" : "6f489368812aa4a523e62782516c6a62c4a1d577"
+      }
+    },
+    {
+      "identity" : "swift-syntax",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-syntax.git",
+      "state" : {
+        "revision" : "4799286537280063c85a32f09884cfbca301b1a1",
+        "version" : "602.0.0"
+      }
+    }
+  ],
+  "version" : 3
+}

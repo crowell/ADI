@@ -12,6 +12,7 @@ struct BinaryInfo: Sendable {
     var symbols: [SymbolRow]
     var hasDecompiler: Bool
     var mappings: [ClosedRange<UInt64>] = []
+    var imageBase: UInt64?
     var isARM: Bool { arch.hasPrefix("arm") || arch == "aarch64" }
 
     func mapping(at address: UInt64) -> ClosedRange<UInt64>? {

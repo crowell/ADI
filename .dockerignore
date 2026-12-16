@@ -1,0 +1,10 @@
+**
+!Package.swift
+!Sources/
+!Sources/**
+!Tests/
+!Tests/**
+!Examples/
+!Examples/*.c
+!Docker/
+!Docker/**

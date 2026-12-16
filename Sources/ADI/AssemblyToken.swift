@@ -31,6 +31,36 @@ extension NSAttributedString {
     }
 }
 
+#if os(Linux)
+enum CodeStyle {}
+#endif
+
+extension CodeStyle {
+    /// The string table already escapes backslashes. Protect quotes and actual
+    /// line breaks as well, so a literal cannot change the instruction row map.
+    static func quotedLiteral(_ literal: String, limit: Int) -> String {
+        var result = "\""
+        for (index, scalar) in literal.unicodeScalars.enumerated() {
+            if index == limit { result += "…"; break }
+            switch scalar {
+            case "\"": result += "\\\""
+            case "\n": result += "\\n"
+            case "\r": result += "\\r"
+            case "\t": result += "\\t"
+            case "\u{2028}", "\u{2029}": result += "\\n"
+            case _ where CharacterSet.controlCharacters.contains(scalar):
+                result += String(format: "\\u%04X", scalar.value)
+            default: result.unicodeScalars.append(scalar)
+            }
+        }
+        return result + "\""
+    }
+
+    static func oneLine(_ value: String) -> String {
+        String(value.map { $0.isNewline || $0 == "\t" ? " " : $0 })
+    }
+}
+
 /// Shared by the renderer and local occurrence search. Ranges refer to the
 /// operand string before display substitutions such as sym.imp.puts → _puts.
 struct AssemblyOperands {

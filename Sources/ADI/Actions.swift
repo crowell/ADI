@@ -34,17 +34,6 @@ extension Workspace {
         return member
     }
 
-    private func functionTarget(_ token: VariableReference) -> FunctionInfo? {
-        if let address = token.address {
-            let target = info?.function(at: address)
-            return target?.address == address ? target : nil
-        }
-        // Some plugins omit the target. Only trust an unambiguous function
-        // name, never the address of the instruction making the call.
-        let matches = info?.functions.filter { $0.name == token.name || $0.displayName == token.name }
-        return matches?.count == 1 ? matches?.first : nil
-    }
-
     private func renameTarget(at explicit: UInt64?) -> (Dialog, UInt64)? {
         if explicit == nil, tab == .types, let key = selectedTypeMember {
             return (.renameMember(key), address)
@@ -56,7 +45,7 @@ extension Workspace {
                 return (.renameMember(member), function?.address ?? address)
             }
             if let token = selectedFunction {
-                guard let target = functionTarget(token) else { return nil }
+                guard let target = info?.functionTarget(token) else { return nil }
                 return (.rename, target.address)
             }
             if let selectedVariable {
@@ -92,7 +81,7 @@ extension Workspace {
            selectedStackName == nil, selectedRegister == nil { return nil }
         if tab == .pseudo {
             guard !loadingViews.contains(.pseudo), viewErrors[.pseudo] == nil else { return nil }
-            if let selectedFunction { return functionTarget(selectedFunction) }
+            if let selectedFunction { return info?.functionTarget(selectedFunction) }
         }
         return function
     }
@@ -150,7 +139,7 @@ extension Workspace {
                 return
             }
             if value == nil, tab == .pseudo, let token = selectedFunction {
-                guard let destination = functionTarget(token)?.address else { NSSound.beep(); return }
+                guard let destination = info?.functionTarget(token)?.address else { NSSound.beep(); return }
                 referenceOperand = AssemblyToken(text: token.name, target: destination)
                 dialogAddress = destination
                 dialog = .references

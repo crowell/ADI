@@ -1,11 +1,40 @@
-import CryptoKit
 import Foundation
+#if os(Linux)
+import COpenSSL
+#else
+import CryptoKit
+#endif
+
+/// Both platforms use the same digest for autosave names and local-variable
+/// snapshots. Keep their byte representation independent of the provider.
+func analysisDigest(_ data: Data) -> Data {
+    #if os(Linux)
+    var digest = [UInt8](repeating: 0, count: Int(SHA256_DIGEST_LENGTH))
+    let success = data.withUnsafeBytes { bytes in
+        SHA256(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &digest) != nil
+    }
+    precondition(success, "Unable to compute the analysis digest.")
+    return Data(digest)
+    #else
+    return Data(SHA256.hash(data: data))
+    #endif
+}
 
 /// Analysis edits are separate from the input. File identity prevents replaying
 /// edits against a different binary built at the same path.
 struct Database: Codable, Equatable {
     static let fileExtension = "adi"
     static let typeIdentifier = "dev.adi.analysis-database"
+    static var supportDirectory: URL {
+        #if os(Linux)
+        if let dataHome = ProcessInfo.processInfo.environment["XDG_DATA_HOME"], dataHome.hasPrefix("/") {
+            return URL(fileURLWithPath: dataHome, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/share")
+        #else
+        return .applicationSupportDirectory
+        #endif
+    }
 
     var path: String
     var size: Int
@@ -36,7 +65,7 @@ struct Database: Codable, Equatable {
     }
 
     func localURL(in support: URL, legacy: Bool = false) -> URL {
-        let key = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        let key = analysisDigest(Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
         if legacy { return support.appending(path: "R2IDA/Databases/\(key).r2ida") }
         return support.appending(path: "ADI/Databases/\(key).\(Self.fileExtension)")
     }
@@ -51,7 +80,7 @@ struct Database: Codable, Equatable {
         try encoder.encode(self).write(to: url, options: .atomic)
     }
 
-    func saveLocal(in support: URL = .applicationSupportDirectory) throws {
+    func saveLocal(in support: URL = Database.supportDirectory) throws {
         let url = localURL(in: support)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try save(to: url)
@@ -82,7 +111,7 @@ struct Database: Codable, Equatable {
         }
     }
 
-    static func open(_ input: URL, in support: URL = .applicationSupportDirectory) throws
+    static func open(_ input: URL, in support: URL = Database.supportDirectory) throws
         -> (binary: URL, edits: Self, documentURL: URL?) {
         let saved = try document(at: input)
         var binary = input

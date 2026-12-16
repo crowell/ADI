@@ -1,8 +1,8 @@
 import Foundation
 
 enum RadareExecutable {
-    /// Finder does not normally inherit the user's shell PATH. Prefer the
-    /// selected installation before checking common macOS install locations.
+    /// A desktop launcher may not inherit the user's shell PATH. Prefer the
+    /// selected installation before checking common install locations.
     static func locate(in environment: [String: String],
                        home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> URL {
         let files = FileManager.default
@@ -18,7 +18,11 @@ enum RadareExecutable {
             return URL(fileURLWithPath: explicit)
         }
         let path = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        #if os(Linux)
+        let fallback = [home.appending(path: ".local/bin").path, "/usr/local/bin", "/usr/bin", "/bin"]
+        #else
         let fallback = [home.appending(path: ".local/bin").path, "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"]
+        #endif
         for directory in path + fallback where directory.hasPrefix("/") {
             let candidate = URL(fileURLWithPath: directory).appendingPathComponent("r2")
             if executable(candidate.path) { return candidate }

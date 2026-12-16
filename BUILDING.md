@@ -1,5 +1,7 @@
 # Building ADI
 
+Choose [macOS with Xcode](#build-the-mac-app) or [Linux with Docker](#linux-with-docker).
+
 ## Build the Mac app
 
 Install the full Xcode 26 or later and select it in **Xcode → Settings → Locations → Command Line Tools**. The layered app icon uses Xcode’s asset compiler. ADI targets macOS 14 or later and builds for the host architecture.
@@ -55,3 +57,52 @@ make test NATIVE_TYPES=1
 ```
 
 The build looks for the source under `$(r2pm -H R2PM_GITDIR)/r2ghidra/src`. Set `R2GHIDRA_SRC` to the checkout’s `src` directory to override it. This bundle still needs compatible radare2 libraries and SLEIGH processor files. See [RELEASING.md](RELEASING.md) for distribution notes.
+
+## Linux with Docker
+
+Use Docker with Compose and BuildKit. From this branch, run
+
+```sh
+docker compose up --build
+```
+
+Open the [local desktop](http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale) and enter the session password printed in the terminal. A fresh password is generated on each start. To find it again, run `docker compose logs --tail=100 adi | grep 'session password' | tail -1`. Keep the port on loopback. The browser connection uses unencrypted noVNC.
+
+The desktop runs inside Linux as an unprivileged user. [QtSwiftUI](https://github.com/crowell/QtSwiftUI) renders ADI with Qt 6. The image includes Swift 6.2, LLDB, radare2 and r2ghidra 6.2.6, and a native ELF build of [WordCount](Examples/WordCount.c). The Dockerfile selects the backend for ARM64 or x86-64 and checks the downloads against SHA-256 digests.
+
+![WordCount control-flow graph in ADI on Linux](docs/linux.png)
+
+Press **Space** to switch between graph and text, or **F5** for pseudocode. Click an operand and press **X** for references, **N** to rename or **Y** to set its type. If your browser captures a shortcut, use the toolbar or the **Pseudocode-A** tab. **F9** asks for confirmation before launching an executable under LLDB. Only debug programs you trust.
+
+### Open your own file
+
+Stop the sample with **Ctrl+C** first. Mount a readable file at a stable path inside the container, for example
+
+```sh
+docker compose run --rm --service-ports -v "$PWD/example:/inputs/example:ro" adi /inputs/example
+```
+
+ADI keeps autosaves in `/home/adi/.local/share/ADI/Databases`. Compose persists the home directory in the `adi-home` volume. **Save** writes a separate `.adi` document. When reopening a document, mount its original binary at the same path. Run `docker compose down` to remove the container and keep the volume.
+
+### Run the Linux tests
+
+```sh
+docker build --target test -t adi:test .
+docker run --rm --network none -e ADI_TEST_DEBUGGER=1 adi:test
+```
+
+This runs Swift tests, a local LLDB session on WordCount and a Qt keyboard test under Xvfb. Omit `-e ADI_TEST_DEBUGGER=1` to skip launching the debugger.
+
+### Native Linux development
+
+For a local Qt window on Ubuntu 24.04, install the Swift 6.2 toolchain, Git, `qt6-base-dev`, `pkg-config`, `libx11-dev`, `libssl-dev` and `fonts-dejavu-core`. Install matching versions of radare2 and r2ghidra, with `r2` and `lldb-dap` on `PATH`. From a graphical session, run
+
+```sh
+mkdir -p .build/Examples
+clang -g -O0 Examples/WordCount.c -o .build/Examples/WordCount
+swift run ADI --sample
+```
+
+SwiftPM fetches the pinned QtSwiftUI revision on Linux only. Docker also pins transitive Swift packages in [Docker/Package.resolved](Docker/Package.resolved).
+
+The Linux desktop uses a fixed pane layout and edits local types as C declarations. Detachable docks, the graphical struct builder and the optional second decompilation pass for register-only temporaries are currently macOS features. LLDB on Linux expects a compatible local ELF executable.

@@ -1,6 +1,32 @@
-import Darwin
 import Foundation
-import os
+#if os(Linux)
+import Glibc
+#else
+import Darwin
+#endif
+
+private final class Locked<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) { self.value = value }
+
+    func withLock<T>(_ work: (inout Value) throws -> T) rethrows -> T {
+        try lock.withLock { try work(&value) }
+    }
+}
+
+extension Pipe {
+    /// Convert a subprocess exiting during a write into a catchable EPIPE.
+    func preventBrokenPipeSignal() {
+        #if os(Linux)
+        // Linux has no per-descriptor F_SETNOSIGPIPE for anonymous pipes.
+        _ = signal(SIGPIPE, SIG_IGN)
+        #else
+        _ = fcntl(fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        #endif
+    }
+}
 
 private struct EngineError: LocalizedError {
     let errorDescription: String?
@@ -12,7 +38,7 @@ private struct EngineError: LocalizedError {
 final class R2Engine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ADI.radare2", qos: .userInitiated)
     private enum State { case idle, running(Session), closed }
-    private let state = OSAllocatedUnfairLock(initialState: State.idle)
+    private let state = Locked(State.idle)
 
     deinit { close() }
 
@@ -26,13 +52,17 @@ final class R2Engine: @unchecked Sendable {
     }
 
     private func perform<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let cancelled = Locked(false)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { result in
                 queue.async {
                     result.resume(with: Result {
                         guard !cancelled.withLock({ $0 }) else { throw CancellationError() }
+                        #if canImport(ObjectiveC)
                         return try autoreleasepool(invoking: work)
+                        #else
+                        return try work()
+                        #endif
                     })
                 }
             }
@@ -698,18 +728,24 @@ private final class Session: @unchecked Sendable {
     init(url: URL) throws {
         let environment = ProcessInfo.processInfo.environment
         process.executableURL = try RadareExecutable.locate(in: environment)
+        #if os(macOS)
         if let plugins = Bundle.main.builtInPlugInsURL,
            FileManager.default.fileExists(atPath: plugins.appendingPathComponent("core_ghidra.dylib").path) {
             var child = environment
             child["R2_LIBR_PLUGINS"] = plugins.path
             process.environment = child
         }
+        #endif
         // Disable startup scripts, keep native plugins, and use read-only sandbox mode.
-        process.arguments = ["-Nq0S", "-e", "scr.color=0", "-e", "bin.relocs.apply=true", "--", url.path]
+        // r2 6.2.6 treats "--" as opening a session without a file. Pass
+        // the absolute filename as one argv element, never a shell command.
+        let path = url.absoluteURL.path
+        guard path.hasPrefix("/") else { throw EngineError("Choose a local binary file.") }
+        process.arguments = ["-Nq0S", "-e", "scr.color=0", "-e", "bin.relocs.apply=true", path]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        input.preventBrokenPipeSignal()
         try process.run()
     }
 
@@ -1403,7 +1439,7 @@ private extension Session {
         return try BinaryInfo(format: format, arch: arch.isEmpty ? "unknown" : arch, bits: bits,
                               entry: start, functions: functions, sections: sections, imports: imports(),
                               exports: self.symbols("iEj"), symbols: symbols,
-                              hasDecompiler: hasDecompiler, mappings: mappings)
+                              hasDecompiler: hasDecompiler, mappings: mappings, imageBase: bin.value("baddr"))
     }
 
     func symbols(_ command: String) throws -> [SymbolRow] {

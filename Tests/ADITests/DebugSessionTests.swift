@@ -41,7 +41,11 @@ final class DebugSessionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let program = directory.appendingPathComponent("Word Count")
         let clang = Process()
+        #if os(Linux)
+        clang.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        #else
         clang.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        #endif
         clang.arguments = ["clang", "-g", "-O0", "-o", program.path, root.appendingPathComponent("Examples/WordCount.c").path]
         try clang.run()
         clang.waitUntilExit()

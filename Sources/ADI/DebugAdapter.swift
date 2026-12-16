@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 typealias DAPObject = [String: Any]
@@ -36,7 +35,7 @@ struct DAPReader {
     }
 }
 
-/// Private stdin/stdout connection to one Xcode debug adapter. No network listener or shell.
+/// Private stdin/stdout connection to one LLDB debug adapter. No network listener or shell.
 @MainActor
 final class DebugAdapter {
     var onEvent: ((String, DAPObject) -> Void)?
@@ -55,15 +54,24 @@ final class DebugAdapter {
     private var closed = false
 
     init() {
+        #if os(Linux)
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        #else
         process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        #endif
         process.arguments = ["lldb-dap", "--repl-mode", "variable",
                              "--pre-init-command", "settings set target.load-script-from-symbol-file false",
                              "--pre-init-command", "settings set target.load-cwd-lldbinit false"]
+        #if os(Linux)
+        // Some LLDB versions default to changing the process personality even
+        // with disableASLR=false in launch. Leave ASLR enabled in containers.
+        process.arguments?.append(contentsOf: ["--pre-init-command", "settings set target.disable-aslr false"])
+        #endif
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        input.preventBrokenPipeSignal()
     }
 
     func start() {
@@ -85,7 +93,7 @@ final class DebugAdapter {
                         }
                     }
                     DispatchQueue.main.async { [weak self] in
-                        self?.failed("The LLDB adapter closed. Verify that Xcode provides lldb-dap.")
+                        self?.failed("The LLDB adapter closed. Verify that lldb-dap is installed.")
                     }
                 } catch {
                     DispatchQueue.main.async { [weak self] in self?.failed(error.localizedDescription) }

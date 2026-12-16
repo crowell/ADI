@@ -1,0 +1,13 @@
+services:
+  adi:
+    image: adi:linux
+    build:
+      context: .
+      target: browser
+    ports:
+      - "127.0.0.1:6080:6080"
+    volumes:
+      - adi-home:/home/adi
+
+volumes:
+  adi-home:

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// A register selection has meaning only at one instruction. Persist the
 /// resolved decompiler variable via TypeTarget, never the register or XML IDs.

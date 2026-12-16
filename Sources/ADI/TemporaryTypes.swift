@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// A symbol is scoped to one function. When a plugin supplies only local
@@ -50,7 +49,7 @@ struct TemporaryAssignment: Equatable, Sendable {
 
 extension DecompiledFunction {
     var snapshotDigest: String {
-        Data(SHA256.hash(data: Data(code.utf8))).base64EncodedString()
+        analysisDigest(Data(code.utf8)).base64EncodedString()
     }
 
     /// The source ranges come from pdgj local_variable annotations. A fallback

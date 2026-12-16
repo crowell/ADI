@@ -1,9 +1,9 @@
 <p align="center"><img src="App/ADI.png" alt="ADI logo" width="96"></p>
 <h1 align="center">ADI</h1>
 
-A native macOS app for disassembly, decompilation and debugging with radare2, r2ghidra and LLDB.
+Disassemble, decompile and debug binaries on macOS and Linux with radare2, r2ghidra and LLDB.
 
-[Build ADI](BUILDING.md) · [User guide](docs/USAGE.md)
+[Build for macOS](BUILDING.md#build-the-mac-app) · [Run Linux in Docker](BUILDING.md#linux-with-docker) · [User guide](docs/USAGE.md)
 
 ![Control-flow graph of WordCount’s main function in ADI](docs/graph.png)
 

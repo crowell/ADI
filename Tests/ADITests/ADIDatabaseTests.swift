@@ -2,6 +2,11 @@ import XCTest
 @testable import ADI
 
 final class ADIDatabaseTests: XCTestCase {
+    func testStorageDigestIsTheSameOnBothPlatforms() {
+        let digest = analysisDigest(Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+
     private func fixture() throws -> (URL, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             .resolvingSymlinksInPath()

@@ -1,0 +1,304 @@
+import Foundation
+import Observation
+
+/// The Qt desktop owns presentation state. The engine, annotations, database
+/// format, replay order and navigation history are shared with the Mac app.
+@MainActor @Observable
+final class LinuxWorkspace {
+    var info: BinaryInfo?
+    var binary: URL?
+    var database: Database?
+    var document: URL?
+    var engine = R2Engine()
+    let debugger = DebugSession()
+    var address: UInt64 = 0
+    var tab = Subview.disassembly
+    var graph = true
+    var zoom: CGFloat = 1
+    var history = NavigationHistory()
+    var blocks: [BasicBlock] = []
+    var instructions: [Instruction] = []
+    var operand: AssemblyToken?
+    var code: DecompiledFunction?
+    var reference: VariableReference?
+    var variable: String?
+    var member: MemberKey?
+    var selectedCall: VariableReference?
+    var callee: UInt64? { selectedCall.flatMap { info?.functionTarget($0)?.address } }
+    var stringTable: [SymbolRow]?
+    var rows: [SymbolRow] = []
+    var types: [TypeInfo] = []
+    var bytes: [UInt8] = []
+    var hexBase: UInt64 = 0
+    var logs = [String]()
+    var functionFilter = ""
+    var filter = ""
+    var command = ""
+    var opening: String?
+    var loading = false
+    var renderFailed = false
+    var error = ""
+    var choosing = false
+    var outputVisible = true
+    var edit: Edit?
+    var text = ""
+    var editError = ""
+    var saving = false
+    var hits = [SymbolRow]()
+    var resultTitle = ""
+    var memberIndex = MemberIndex()
+    @ObservationIgnored var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var openTask: Task<Void, Never>?
+    @ObservationIgnored private var pending: R2Engine?
+    @ObservationIgnored private var renderTask: Task<Void, Never>?
+
+    var function: FunctionInfo? { info?.function(at: address) }
+    var location: Location { Location(address: address, tab: tab) }
+    var active: Bool { info != nil && opening == nil }
+    var useGraph: Bool { graph && function != nil }
+    var selectedLine: Instruction? {
+        guard tab == .disassembly, !loading, !renderFailed else { return nil }
+        if useGraph {
+            for block in blocks {
+                if let row = block.instructions.first(where: { $0.contains(address) }) { return row }
+            }
+            return nil
+        }
+        return instructions.first(where: { $0.contains(address) })
+    }
+    var sample: URL? {
+        let env = ProcessInfo.processInfo.environment["ADI_SAMPLE"]
+        let candidates: [String?] = [env, Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("WordCount").path,
+                          ".build/Examples/WordCount"]
+        return candidates.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
+    }
+
+    func log(_ message: String) {
+        logs.append(contentsOf: message.components(separatedBy: .newlines).suffix(200))
+        if logs.count > 300 { logs.removeFirst(logs.count - 300) }
+    }
+
+    func start() {
+        let args = CommandLine.arguments.dropFirst()
+        if let arg = args.first, arg != "--sample" {
+            open(URL(fileURLWithPath: arg))
+        } else if args.first == "--sample", let sample {
+            open(sample)
+        }
+    }
+
+    func close() {
+        cancelOpen()
+        dismiss()
+        renderTask?.cancel()
+        debugger.reset()
+        engine.close()
+    }
+
+    func cancelOpen() {
+        openTask?.cancel()
+        pending?.close()
+        pending = nil
+        opening = nil
+    }
+
+    func open(_ url: URL) {
+        guard !debugger.active, !saving else { error = "Finish the current operation before opening a file."; return }
+        cancelOpen()
+        dismiss()
+        error = ""
+        opening = url.lastPathComponent
+        let session = R2Engine()
+        pending = session
+        openTask = Task {
+            do {
+                let (path, edits, source) = try await Task.detached { try Database.open(url) }.value
+                try Task.checkCancellation()
+                let (loaded, strings, warnings) = try await session.open(path, restoring: edits)
+                try Task.checkCancellation()
+                renderTask?.cancel()
+                engine.close()
+                engine = session
+                binary = path
+                database = edits
+                document = source
+                info = loaded
+                history = NavigationHistory()
+                stringTable = strings
+                memberIndex = MemberIndex()
+                command = ""
+                functionFilter = ""
+                logs = []
+                log("Loaded \(path.lastPathComponent)   ·   \(loaded.format)   ·   \(loaded.arch)   ·   \(loaded.functions.count) functions")
+                log(loaded.hasDecompiler ? "radare2 analysis complete. r2ghidra loaded." : "radare2 analysis complete. Install r2ghidra for pseudocode.")
+                warnings.forEach(log)
+                debugger.reset()
+                debugger.breakpoints = edits.breakpoints ?? []
+                debugger.onOutput = { [weak self] in self?.log($0) }
+                debugger.onStop = { [weak self] address in
+                    if let address { self?.navigate(address, in: .disassembly) }
+                }
+                pending = nil
+                opening = nil
+                graph = true
+                navigate(loaded.entry, in: .disassembly, record: false)
+            } catch {
+                session.close()
+                guard !Task.isCancelled else { return }
+                pending = nil
+                opening = nil
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    func select(_ value: UInt64, _ token: AssemblyToken? = nil) {
+        searchTask?.cancel()
+        address = value
+        operand = token
+        member = token?.member
+        reference = nil
+        variable = nil
+        selectedCall = nil
+    }
+
+    func select(_ selection: PseudocodeSelection, at value: UInt64) {
+        select(value)
+        member = selection.member
+        reference = selection.reference ?? selection.function
+        variable = selection.variable
+        selectedCall = selection.function
+    }
+
+    func navigate(_ value: UInt64, in view: Subview = .disassembly, record: Bool = true) {
+        guard active else { return }
+        if record { history.visit(from: location, to: Location(address: value, tab: view)) }
+        filter = ""
+        select(value)
+        tab = view
+        render()
+    }
+
+    func follow(_ destination: UInt64) {
+        let isCode = info?.function(at: destination) != nil || info?.section(at: destination)?.permissions.contains("x") == true
+        navigate(destination, in: isCode ? .disassembly : .hex)
+    }
+
+    func historyMove(_ forward: Bool) {
+        let current = location
+        if let next = history.move(from: current, forward: forward) {
+            navigate(next.address, in: next.tab, record: false)
+        }
+    }
+
+    func display(_ view: Subview) { navigate(address, in: view) }
+
+    func switchGraph() {
+        graph.toggle()
+        display(.disassembly)
+    }
+
+    func render() {
+        guard let info else { return }
+        renderTask?.cancel()
+        loading = true
+        renderFailed = false
+        error = ""
+        let site = address, start = function?.address, view = tab, session = engine
+        renderTask = Task {
+            defer { if !Task.isCancelled { loading = false } }
+            do {
+                try Task.checkCancellation()
+                switch view {
+                case .disassembly:
+                    var result = [BasicBlock]()
+                    if useGraph, let start {
+                        do { result = try await session.graph(at: start, combineAddresses: true) }
+                        catch is CancellationError { return }
+                        catch { log(error.localizedDescription) }
+                    }
+                    try Task.checkCancellation()
+                    if result.isEmpty {
+                        let lines = try await session.listing(at: site, combineAddresses: true)
+                        try Task.checkCancellation()
+                        if start != nil { graph = false }
+                        instructions = lines
+                    }
+                    blocks = result
+                case .pseudo:
+                    guard let start else { throw TypeIssue("Choose a function to decompile.") }
+                    let value = try await session.decompile(at: start)
+                    try Task.checkCancellation()
+                    code = value
+                case .hex:
+                    let base = max(info.mapping(at: site)?.lowerBound ?? 0, site & ~UInt64(15))
+                    let count = min(1023, (info.mapping(at: site)?.upperBound ?? site) - base) + 1
+                    let value = try await session.bytes(at: base, count: Int(count))
+                    try Task.checkCancellation()
+                    bytes = value
+                    hexBase = base
+                case .types:
+                    let list = try await session.types()
+                    try Task.checkCancellation()
+                    let names = database?.typeEdits?.localNames ?? []
+                    types = list.filter { names.contains($0.name) } + list.filter { !names.contains($0.name) }
+                case .strings:
+                    let list = try await session.strings()
+                    try Task.checkCancellation()
+                    stringTable = list
+                    rows = list
+                case .names: rows = info.symbols
+                case .imports: rows = info.imports
+                case .exports: rows = info.exports
+                case .sections:
+                    rows = info.sections.map { SymbolRow(address: $0.address, name: $0.name,
+                                                         detail: "\($0.permissions)   \($0.size) bytes") }
+                }
+            } catch {
+                if !Task.isCancelled {
+                    renderFailed = true
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func persist() throws {
+        if let document { try database?.save(to: document) }
+        else { try database?.saveLocal() }
+    }
+
+    func toggleBreakpoint() {
+        guard active else { return }
+        debugger.toggleBreakpoint(address)
+        database?.breakpoints = debugger.breakpoints
+        do { try persist() } catch { self.error = error.localizedDescription }
+    }
+
+    func query() {
+        let source = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty else { return }
+        command = ""
+        log("> " + source)
+        if source == "?" {
+            log("i iI iS ii ie is iz afl afi pdf pdg axt pd [count] px [count] s [symbol or address]")
+        } else if source.hasPrefix("s ") {
+            jump(String(source.dropFirst(2)))
+        } else {
+            let session = engine, site = address
+            Task {
+                do {
+                    let reply = try await session.query(source, at: site)
+                    if session === engine { log(reply) }
+                } catch { if session === engine { log(error.localizedDescription) } }
+            }
+        }
+    }
+
+    func jump(_ input: String) {
+        if let target = info?.resolve(input, relativeTo: address) { navigate(target) }
+        else if let row = stringTable?.first(where: { $0.label == input }) { navigate(row.address, in: .hex) }
+        else { error = "No address or symbol matches “\(input)”." }
+    }
+}
