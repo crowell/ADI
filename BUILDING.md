@@ -142,7 +142,7 @@ clang -g -O0 Examples/WordCount.c -o .build/release/WordCount
 .build/release/ADI --sample
 ```
 
-Use **Open** to select another binary or an `.adi` database. You can also supply a path directly with `.build/release/ADI /bin/ls`. ADI saves edits under `$XDG_DATA_HOME/ADI/Databases`, which defaults to `~/.local/share/ADI/Databases`. Keep the original binary at the same path when reopening a database.
+Use **Open** to select another binary, a [radare2 project](docs/USAGE.md#save-and-open-radare2-projects) (`.rprj`) or an ADI database (`.adi`). You can also supply a path directly with `.build/release/ADI /bin/ls`. ADI saves edits under `$XDG_DATA_HOME/ADI/Databases`, which defaults to `~/.local/share/ADI/Databases`. Keep the original binary at the same path when reopening a database.
 
 ![WordCount on Linux with a control-flow graph, pseudocode and hex bytes showing the same instruction](docs/linux.png)
 

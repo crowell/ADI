@@ -5,6 +5,8 @@ ADI uses radare2 for disassembly and its built-in `pdc` for pseudocode. [Choose 
 
 With r2ghidra or [Kuna](BUILDING.md#optional-kuna-decompiler), press **N** to rename a local, argument or struct field, **Y** to change its type or [edit a called function’s prototype](docs/USAGE.md#edit-a-function-prototype), and **X** to find references. You can also [edit fields in ADI View and Local Types](docs/USAGE.md#change-a-field-type). ADI saves local edits per decompiler and shares struct definitions and function prototypes between them.
 
+Open and save [native radare2 projects](docs/USAGE.md#save-and-open-radare2-projects) (`.rprj`) or keep using `.adi` databases.
+
 [Build for macOS](BUILDING.md#build-the-mac-app) · [Build for Linux](BUILDING.md#build-the-linux-app) · [Build for Windows](BUILDING.md#build-the-windows-app) · [User guide](docs/USAGE.md)
 
 ![Control-flow graph of WordCount’s main function in ADI](docs/graph.png)

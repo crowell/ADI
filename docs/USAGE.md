@@ -1,8 +1,16 @@
 # Using ADI
 
-On **Linux and Windows**, choose **Open WordCount** if you built the sample. Use **Ctrl+O** to open a binary or saved database and **Ctrl+S** to save a database under a new name. Windows builds of WordCount may show generated names such as `sub_140001070`. Start with `main`.
+On **Linux and Windows**, choose **Open WordCount** if you built the sample. Use **Ctrl+O** to open a binary, radare2 project or ADI database. Press **Ctrl+S** to save a copy. Windows builds of WordCount may show generated names such as `sub_140001070`. Start with `main`.
 
-On **macOS**, choose **Sample** to inspect WordCount. Use **New** or **⌘O** to open a binary, application bundle or saved database. You can also drag a file onto the window. Open **ADI → About ADI** to check the version and build number.
+On **macOS**, choose **Sample** to inspect WordCount. Use **New** or **⌘O** to open a binary, application bundle, radare2 project or ADI database. You can also drag a file onto the window. Open **ADI → About ADI** to check the version and build number.
+
+## Save and open radare2 projects
+
+Press **⌘S** on macOS or **Ctrl+S** on Linux and Windows to save a native `.rprj` project. Open it again with **Open** or load it in radare2 with `prj load example.rprj` while the original binary is open. To bring work from radare2 into ADI, run `prj save example.rprj` in radare2 and open that file in ADI.
+
+Keep the original binary in place. ADI supports RPRJ versions 5 and 6 with one local binary. The first export from a binary or ADI database runs analysis again in a project session. Reopening an existing project loads its saved analysis directly, including function names, comments, types and breakpoints. ADI stores its display annotations in the same project. Subsequent edits automatically update the open project.
+
+To save a separate `.adi` database, choose **File → Save ADI Database As** (**⇧⌘S**) on macOS. On Linux and Windows, use **Ctrl+S** and change the extension to `.adi`. This format keeps ADI annotations and reruns analysis when opened.
 
 ## Choose a decompiler
 
@@ -195,7 +203,8 @@ Use Xcode with an instruction-breakpoint capable LLDB adapter. Check availabilit
 | ⌘F, ⌘G, ⇧⌘G | Find in the current view, next, previous |
 | ⌘+, ⌘−, ⌘0 | Zoom in, zoom out, fit graph or reset font |
 | ⌘L | Focus the r2 command line |
-| ⌘S | Save the database as a separate `.adi` file |
+| ⌘S | Save a radare2 project (`.rprj`) |
+| ⇧⌘S | Save an ADI database (`.adi`) |
 | ⌘/ | Show the keyboard reference |
 
 Pan by dragging the graph or the rectangle in Graph overview. Pinch or use Command-scroll to zoom. The small controls on a block change its color, edit a comment or collapse its instructions. These layout changes last for the current graph view.
@@ -214,9 +223,9 @@ The Output command line accepts a subset of read-only r2 queries. Type ? for the
 
 ## Storage and limits
 
-- ADI opens binaries read-only. It automatically saves names, comments, types and breakpoints in `~/Library/Application Support/ADI/Databases`. When you open a saved database or use **Save Database As**, further edits go to that file.
+- ADI opens binaries read-only. It automatically saves names, comments, types and breakpoints in `~/Library/Application Support/ADI/Databases`. When you open or save a project or database, further edits go to that file.
 - An `.adi` database contains JSON annotations and the original binary’s path, size and modification time. Keep the binary in place. ADI checks the file identity before it reruns analysis and restores annotations.
-- **Upgrading from R2IDA** — ADI copies your preferences once. If a binary has no ADI database, ADI looks for matching edits in `~/Library/Application Support/R2IDA/Databases`. You can also open a saved `.r2ida` file directly. Choose **Save Database As** to keep a separate `.adi` copy.
+- **Upgrading from R2IDA** — ADI copies your preferences once. If a binary has no ADI database, ADI looks for matching edits in `~/Library/Application Support/R2IDA/Databases`. You can also open a saved `.r2ida` file directly. Use [Save ADI Database As](#save-and-open-radare2-projects) to keep a separate `.adi` copy.
 - radare2 selects the architecture and recovers functions, stack variables and types. Line mapping depends on the addresses supplied by the selected decompiler.
 - Graphs above 1,000 blocks or 5,000 instructions fall back to linear disassembly. The linear listing shows the selected function with surrounding context, or an instruction window for very large functions. Hex pages cover up to 2 KiB. Find operates on the loaded view or filters the active table.
 - This version supports one active binary and one view of each kind. Docking uses fixed groups. The debugger launches local Mach-O executables supported by this Mac and its LLDB. Attaching to an existing process, remote debugging and disassembly of loaded system libraries are outside its scope.
