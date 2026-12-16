@@ -29,6 +29,7 @@ jobs:
           . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
           swift build --build-tests -j 4
       - name: Render ADI on the Windows desktop
+        timeout-minutes: 5
         run: |
           . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
           . .\Windows\Backend.ps1
@@ -44,6 +45,10 @@ jobs:
           $env:QTSWIFTUI_CAPTURE_DELAY_MS = '6000'
           & .\.build\debug\ADI.exe --sample
           if ($LASTEXITCODE -or !(Test-Path windows.png)) { throw 'No ADI screenshot' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-desktop
+          path: windows.png
       - name: Verify database, layout, disassembly and decompilation
         timeout-minutes: 5
         env:
@@ -53,14 +58,13 @@ jobs:
           swift test --skip-build
       - name: Run ADI in a Windows container
         if: always() && hashFiles('windows.png') != ''
+        timeout-minutes: 15
         run: |
           . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
           .\Windows\Container.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: always() && hashFiles('.build/captures/desktop.png') != ''
         with:
-          name: windows-desktop
-          path: |
-            windows.png
-            .build/captures/desktop.png
+          name: windows-container
+          path: .build/captures/desktop.png
           include-hidden-files: true
