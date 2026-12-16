@@ -36,7 +36,7 @@ final class KunaJob: @unchecked Sendable {
 
     func run(executable: URL, binary: URL, address: UInt64, names: [UInt64: String],
              declarations: [LocalDeclaration], assertions: [String] = [],
-             inferredTargets: [TypeTarget] = []) throws -> DecompiledFunction {
+             inferredTargets: [TypeTarget] = [], typeNames: [String: String] = [:]) throws -> DecompiledFunction {
         let process = Process()
         let output = Pipe()
         try lock.withLock {
@@ -66,7 +66,7 @@ final class KunaJob: @unchecked Sendable {
         guard !lock.withLock({ cancelled }) else { throw CancellationError() }
         return try KunaOutput.decode(data, at: address, names: names, status: process.terminationStatus,
                                      declarations: declarations, assertionCount: assertions.count,
-                                     inferredTargets: inferredTargets)
+                                     inferredTargets: inferredTargets, typeNames: typeNames)
     }
 }
 
@@ -118,7 +118,8 @@ struct KunaOutput: Decodable {
 
     static func decode(_ data: Data, at address: UInt64, names: [UInt64: String] = [:],
                        status: Int32 = 0, declarations: [LocalDeclaration] = [],
-                       assertionCount: Int = 0, inferredTargets: [TypeTarget] = []) throws -> DecompiledFunction {
+                       assertionCount: Int = 0, inferredTargets: [TypeTarget] = [],
+                       typeNames: [String: String] = [:]) throws -> DecompiledFunction {
         guard let response = try? JSONDecoder().decode(Self.self, from: data) else {
             throw KunaError("Kuna returned invalid output (exit \(status)). Use a Kuna CLI with --json and --tokens support.")
         }
@@ -159,13 +160,14 @@ struct KunaOutput: Decodable {
         let records = function.variables ?? []
         // When Kuna omits use sites, bind to the unmodified function on both
         // passes. Applying a type changes the text of the second pass.
-        lazy var fallback = analysisDigest(Data(("code:" + code).utf8))
+        func publicType(_ value: String) -> String { KunaRecordPlan.translate(value, names: typeNames) }
+        lazy var fallback = analysisDigest(Data(("code:" + publicType(code)).utf8))
         var inferredDigests = [String: Data]()
         for target in inferredTargets {
             if case .temporary(let name, let digest) = target.kuna { inferredDigests[name] = digest }
         }
         for token in tokens {
-            var text = token.text
+            var text = token.kind == "type" ? publicType(token.text) : token.text
             if !text.isEmpty, !text.contains(where: \.isNewline) {
                 switch token.kind {
                 case "function":
@@ -178,7 +180,7 @@ struct KunaOutput: Decodable {
                     variables.append((token, row, column))
                     if token.decl == "param" || token.decl == "local" {
                         let record = token.variable.flatMap { records.indices.contains($0) ? records[$0] : nil }
-                        let type = declaredType ?? record?.type ?? "Inferred"
+                        let type = declaredType ?? record?.type.map(publicType) ?? "Inferred"
                         types[text] = type
                         declaredType = nil
                         let storage: TypeTarget.Storage
@@ -200,13 +202,15 @@ struct KunaOutput: Decodable {
                         }
                         result.kunaTargets.append(TypeTarget(name: text, type: type, storage: storage, kuna: identity))
                     }
-                case "type" where token.decl == "param" || token.decl == "local":
-                    declaredType = token.type ?? text
+                case "type":
+                    if token.decl == "param" || token.decl == "local" {
+                        declaredType = token.type.map(publicType) ?? text
+                    }
                 case "field":
                     let field = VariableReference(name: text, line: row, column: column,
                                                   address: token.address ?? result.lineAddresses[row], access: .read)
                     fields.append(field)
-                    owners[field] = token.type
+                    owners[field] = token.type.map(publicType)
                 default: break
                 }
                 if result.lineAddresses[row] == nil { result.lineAddresses[row] = token.address }

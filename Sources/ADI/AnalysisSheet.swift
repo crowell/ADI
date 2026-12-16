@@ -7,6 +7,7 @@ struct AnalysisSheet: View {
     @State private var stringLiteral = ""
     @State private var error = ""
     @State private var busy = false
+    @State private var memberTypeLoaded = false
     @State private var references: [SymbolRow]?
     @State private var selected: Int?
     @FocusState private var focused: Bool
@@ -32,6 +33,13 @@ struct AnalysisSheet: View {
     }
 
     private var isReferenceList: Bool { kind == .references || kind == .variableReferences || member != nil }
+    private var canSubmit: Bool {
+        guard !busy else { return false }
+        if case .setMemberType = kind {
+            return memberTypeLoaded && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return !isReferenceList || selected != nil
+    }
     private var sheetWidth: CGFloat {
         if member != nil { return 920 }
         return kind == .variableReferences ? 790 : (kind == .references ? 710 : 480)
@@ -44,6 +52,7 @@ struct AnalysisSheet: View {
         case .renameVariable: "Rename variable"
         case .renameStack: "Rename stack variable"
         case .renameMember: "Rename member"
+        case .setMemberType: "Set member type"
         case .renameString: "Rename string label"
         case .comment: "Enter comment"
         case .references: model.referenceOperand?.referenceTitle ?? "Cross references to \(model.dialogAddress.r2Address)"
@@ -73,6 +82,7 @@ struct AnalysisSheet: View {
                 }
                 referenceList
             case .variableReferences, .memberReferences: occurrenceList
+            case .setMemberType(let key): memberTypeEntry(key)
             case .shortcuts: shortcuts
             default: entry
             }
@@ -84,13 +94,14 @@ struct AnalysisSheet: View {
                 }
                 Button(isReferenceList || kind == .jump ? "Jump" : "OK", action: submit)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(busy || (isReferenceList && selected == nil))
+                    .disabled(!canSubmit)
             }
         }
         .padding(20).frame(width: sheetWidth)
         .interactiveDismissDisabled(busy)
         .onAppear {
             switch kind {
+            case .setMemberType: return // Focus after loading the current declaration.
             case .renameString:
                 if let string = model.strings?.first(where: { $0.address == model.dialogAddress }) {
                     value = string.label ?? ""
@@ -106,6 +117,38 @@ struct AnalysisSheet: View {
             default: break
             }
             focused = true
+        }
+    }
+
+    private func memberTypeEntry(_ key: MemberKey) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: key.qualifiedName)
+                .font(.system(.body, design: .monospaced))
+                .lineLimit(2).truncationMode(.middle).help(key.qualifiedName)
+            HStack {
+                Text("C type")
+                TextField("e.g. unsigned int, char * or char[16]", text: $value)
+                    .font(.system(.body, design: .monospaced)).accessibilityLabel("C type")
+                    .focused($focused).disabled(!memberTypeLoaded || busy)
+                    .onChange(of: value) { _, _ in error = "" }
+                    .onSubmit(submit)
+                if busy || (!memberTypeLoaded && error.isEmpty) { ProgressView().controlSize(.small) }
+            }
+            Text("Changes the field in Local Types and every function that uses it. Enter only the type, without the field name.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .task(id: key) {
+            let session = model.engine
+            do {
+                let type = try await session.memberType(for: key)
+                guard !Task.isCancelled, session === model.engine else { return }
+                value = type
+                memberTypeLoaded = true
+                focused = true
+            } catch {
+                guard !Task.isCancelled, session === model.engine else { return }
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -354,7 +397,7 @@ struct AnalysisSheet: View {
             key("G", "Jump to an address or symbol")
             key("X", "List references to an operand, field, variable or address")
             key("N", "Rename a field, local, stack variable, argument, string label or function")
-            key("Y", "Set a stack or decompiler variable type, or edit a function prototype")
+            key("Y", "Set a variable or Kuna field type, or edit a function prototype")
             key("⇧F1", "Open Local Types")
             key("⌃I  /  ⌃E", "Add or edit a local type")
             key("⇧⌘D", "Float or dock the current tab")
@@ -374,7 +417,7 @@ struct AnalysisSheet: View {
     }
 
     func submit() {
-        guard !busy else { return }
+        guard canSubmit else { return }
         switch kind {
         case .jump:
             guard let destination = model.destination(for: value) else {
@@ -397,7 +440,7 @@ struct AnalysisSheet: View {
             if let member { model.jumpToMember(member, hit: hit) }
             else { model.jumpToVariableReference(hit.reference) }
         case .shortcuts: model.dialog = nil
-        case .rename, .renameVariable, .renameStack, .renameMember, .renameString, .comment:
+        case .rename, .renameVariable, .renameStack, .renameMember, .setMemberType, .renameString, .comment:
             busy = true
             Task {
                 defer { busy = false }

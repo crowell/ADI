@@ -5,7 +5,7 @@ extension LinuxWorkspace {
         case jump, comment, save, debug
         case name(FunctionInfo), prototype(FunctionInfo)
         case string(UInt64), variable(String), stack(String), field(MemberKey)
-        case declaration(String?), assign(TypeTarget)
+        case declaration(String?), assign(TypeTarget), fieldType(MemberKey)
         var title: String {
             switch self {
             case .jump: "Jump to address or name"
@@ -17,6 +17,7 @@ extension LinuxWorkspace {
             case .string: "Rename string label"
             case .variable(let name), .stack(let name): "Rename \(name)"
             case .field(let key): "Rename \(key.qualifiedName)"
+            case .fieldType(let key): "Set type for \(key.qualifiedName)"
             case .declaration(let name): name.map { "Edit \($0)" } ?? "Add local types"
             case .assign(let item): "Set type for \(item.description)"
             }
@@ -56,17 +57,21 @@ extension LinuxWorkspace {
         return name
     }
 
+    var selectedKunaField: MemberKey? {
+        guard tab == .pseudo, decompiler == .kuna, let member,
+              let refs = code?.memberReferences[member], !refs.isEmpty,
+              reference.map({ refs.contains($0) }) ?? true else { return nil }
+        return member
+    }
+
     func rename() {
         guard !loading, !renderFailed else { return }
-        // A field can carry its base variable for Y. A stale field selection
+        // A field selection may also carry the base variable. Stale selections
         // must never fall through to that variable or the enclosing function.
         if let member {
-            if tab == .pseudo, decompiler == .kuna {
-                guard let refs = code?.memberReferences[member], !refs.isEmpty,
-                      reference.map({ refs.contains($0) }) ?? true else {
-                    error = "Select a struct member in the current pseudocode."
-                    return
-                }
+            if tab == .pseudo, decompiler == .kuna, selectedKunaField == nil {
+                error = "Select a struct member in the current pseudocode."
+                return
             }
             prompt(.field(member), member.name)
             return
@@ -96,20 +101,33 @@ extension LinuxWorkspace {
         let session = engine, site = address
         let variable = self.variable, stack = stackName, register = operand, target = targetFunction
         let called = selectedCall != nil
+        let field = selectedKunaField
         let kunaTargets = kuna ? code?.kunaTargets : nil
-        if kuna {
+        if kuna && field == nil {
+            if member != nil {
+                error = "Select a struct member in the current pseudocode."
+                return
+            }
             if called && target == nil {
                 error = "Kuna could not resolve the selected function."
                 return
             }
             if !called && (variable == nil || kunaTargets == nil) {
-                error = "Select a Kuna local, argument or resolved function to set its type."
+                error = "Select a Kuna local, argument, struct member or resolved function to set its type."
                 return
             }
         }
         searchTask?.cancel()
         searchTask = Task {
             do {
+                if let field {
+                    let type = try await session.memberType(for: field)
+                    let list = try await session.types()
+                    guard !Task.isCancelled, session === engine, address == site, selectedKunaField == field else { return }
+                    updateTypes(list)
+                    prompt(.fieldType(field), type)
+                    return
+                }
                 let item: TypeTarget
                 if let stack {
                     item = try await session.frameTypeTarget(at: function.address, named: stack)
@@ -177,6 +195,8 @@ extension LinuxWorkspace {
                     select(PseudocodeSelection(variable: selected?.name, reference: selected), at: address)
                 } else if case .field(let key) = edit, tab == .pseudo, member == key {
                     refreshMember(key, as: value)
+                } else if case .fieldType(let key) = edit, tab == .pseudo, member == key {
+                    refreshMember(key)
                 } else if case .prototype(let target) = edit, tab == .pseudo, decompiler == .kuna,
                           selectedCall?.address == target.address {
                     // Stay at the call site. Rebind the token when the new pseudocode arrives.
@@ -228,9 +248,15 @@ extension LinuxWorkspace {
             if let signature = updated.signature, let i = info?.functions.firstIndex(where: { $0.address == start }) {
                 info?.functions[i].signature = signature
             }
-        case .field(let key):
-            let result = try await engine.renameMember(key, to: value, edits: database?.typeEdits ?? TypeEdits())
-            database?.typeEdits = result.edits
+        case .field(let key), .fieldType(let key):
+            let edits = database?.typeEdits ?? TypeEdits()
+            let updated: TypeEdits
+            if case .fieldType = edit {
+                updated = try await engine.setMemberType(value, for: key, edits: edits, in: start).edits
+            } else {
+                updated = try await engine.renameMember(key, to: value, edits: edits).edits
+            }
+            database?.typeEdits = updated
             // Visible Local Types panes reload during render. Refresh the cached
             // declarations used by the type picker when the pane is hidden.
             if !layout.visible.contains(.types) {

@@ -81,7 +81,11 @@ struct Editor: View {
                     TextEditor(text: $model.text).font(Ink.mono).frame(height: 230).focused($input)
                 default:
                     TextField("Value", text: $model.text).font(Ink.mono).focused($input).onSubmit { model.submit() }
-                    if case .assign(let target) = edit {
+                    if case .fieldType(let key) = edit {
+                        Text("Updates \(key.owner) in every function. Enter a C type such as uint32_t or char[16].")
+                            .font(.footnote)
+                        typeChoices
+                    } else if case .assign(let target) = edit {
                         HStack {
                             Text("Enter a C type or choose a type below.").font(.footnote)
                             Spacer()
@@ -92,17 +96,7 @@ struct Editor: View {
                                 }
                             }
                         }
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 3) {
-                                ForEach(model.types.filter { ["Struct","Union","Typedef"].contains($0.kind) }) { type in
-                                    HStack {
-                                        Button(type.name) { model.text = type.name }
-                                        Button(type.name + " *") { model.text = type.name + " *" }
-                                        Text(type.kind).font(.caption)
-                                    }
-                                }
-                            }
-                        }.frame(height: 155)
+                        typeChoices
                     }
                 }
                 if !model.editError.isEmpty { Text(model.editError).foregroundStyle(Color.red) }
@@ -147,6 +141,20 @@ struct Editor: View {
             }
         }.padding(18).frame(width: 680).disabled(model.saving)
             .onAppear { input = true }
+    }
+
+    private var typeChoices: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 3) {
+                ForEach(model.types.filter { ["Struct", "Union", "Typedef"].contains($0.kind) }) { type in
+                    HStack {
+                        Button(type.name) { model.text = type.name }
+                        Button(type.name + " *") { model.text = type.name + " *" }
+                        Text(type.kind).font(.caption)
+                    }
+                }
+            }
+        }.frame(height: 155)
     }
 
     private func context(_ line: String, token: VariableReference?) -> AttributedString {

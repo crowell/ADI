@@ -144,11 +144,12 @@ final class LinuxEngineSmokeTests: XCTestCase {
     }
 
     @MainActor
-    private func waitForDesktop(_ model: LinuxWorkspace) async throws {
+    private func waitForDesktop(_ model: LinuxWorkspace, expectingEditError: Bool = false) async throws {
         for _ in 0..<500 {
             if model.opening == nil && model.loadingViews.isEmpty && !model.saving {
                 XCTAssertEqual(model.error, "")
-                XCTAssertEqual(model.editError, "")
+                if expectingEditError { XCTAssertFalse(model.editError.isEmpty) }
+                else { XCTAssertEqual(model.editError, "") }
                 XCTAssertTrue(model.failedViews.isEmpty, "\(model.failedViews)")
                 return
             }
@@ -316,7 +317,7 @@ final class LinuxEngineSmokeTests: XCTestCase {
         XCTAssertEqual(model.reference, write.reference)
         XCTAssertFalse(try XCTUnwrap(Database.read(document).kunaEdits?[function.address]).isEmpty)
 
-        // Selecting a field also carries its base for Y. N must leave that
+        // Selecting a field also carries its base. N and Y must leave that
         // argument alone, including a later occurrence on the same line.
         let last = try XCTUnwrap(model.code?.memberReferences[key]?.last)
         model.select(PseudocodeSelection(variable: "stats", member: key, reference: last), at: last.address ?? function.address)
@@ -341,12 +342,51 @@ final class LinuxEngineSmokeTests: XCTestCase {
         XCTAssertTrue(refreshed.allSatisfy { $0.member == renamed && $0.context.contains(renamed.name) })
         model.dismiss()
 
+        model.setType()
+        await model.searchTask?.value
+        guard case .fieldType(let field) = model.edit else { return XCTFail("Missing Kuna field type editor") }
+        XCTAssertEqual(field, renamed)
+        XCTAssertEqual(model.edit?.title, "Set type for WordStats.numberOfDigits")
+        XCTAssertEqual(model.text, "int")
+        let before = try Database.read(document)
+        let index = model.memberIndex
+        model.text = "int; bad"
+        model.submit()
+        try await waitForDesktop(model, expectingEditError: true)
+        XCTAssertNotNil(model.edit)
+        XCTAssertTrue(model.memberIndex === index)
+        XCTAssertEqual(try Database.read(document), before)
+
+        model.text = "uint32_t"
+        model.submit()
+        try await waitForDesktop(model)
+        XCTAssertFalse(model.memberIndex === index)
+        XCTAssertEqual(model.member, renamed)
+        XCTAssertEqual(model.variable, "stats")
+        XCTAssertEqual(model.reference, try XCTUnwrap(model.code?.memberReferences[renamed]?.last))
+        let updated = try XCTUnwrap(model.types.first { $0.kind == "Struct" && $0.name == key.owner })
+        XCTAssertTrue(updated.declaration.contains("uint32_t numberOfDigits"), updated.declaration)
+        XCTAssertEqual(try Database.read(document).kunaEdits, before.kunaEdits)
+        model.xrefs()
+        await model.searchTask?.value
+        let retyped = try XCTUnwrap(model.memberHits)
+        XCTAssertTrue(retyped.contains { $0.member == renamed && AccessFilter.reads.includes($0.reference.access) })
+        XCTAssertTrue(retyped.contains { $0.member == renamed && AccessFilter.writes.includes($0.reference.access) })
+        model.dismiss()
+
         model.open(document)
         try await waitForDesktop(model)
         model.navigate(function.address, in: .pseudo)
         try await waitForDesktop(model)
         XCTAssertNil(model.code?.memberReferences[key])
-        XCTAssertNotNil(model.code?.memberReferences[renamed])
+        let restored = try XCTUnwrap(model.code?.memberReferences[renamed]?.first)
+        model.select(PseudocodeSelection(member: renamed, reference: restored), at: restored.address ?? function.address)
+        model.setType()
+        await model.searchTask?.value
+        guard case .fieldType(let reopened) = model.edit else { return XCTFail("Missing restored field type") }
+        XCTAssertEqual(reopened, renamed)
+        XCTAssertEqual(model.text, "uint32_t")
+        model.dismiss()
         model.select(PseudocodeSelection(variable: "stats"), at: function.address)
         model.setType()
         await model.searchTask?.value

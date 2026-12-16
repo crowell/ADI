@@ -5,6 +5,25 @@ import XCTest
 final class KunaMemberTests: XCTestCase {
     private let key = MemberKey(owner: "WordStats", name: "digitCount")
 
+    func testChangingOneFieldPreservesItsOwnerAndOtherMembers() throws {
+        let record = try LocalDeclaration("union Payload { int *values[3]; unsigned int flags; };")
+        XCTAssertEqual(try record.memberType("values"), "int *[3]")
+        let updated = try record.changingMemberType("values", to: "const WordStats *[2]")
+        XCTAssertEqual(updated.kind, "union")
+        XCTAssertEqual(updated.name, record.name)
+        XCTAssertEqual(updated.members, record.members)
+        XCTAssertEqual(updated.dependencies, ["WordStats"])
+        XCTAssertEqual(try updated.memberType("flags"), "unsigned int")
+        XCTAssertEqual(try updated.memberType("values"), "const WordStats *[2]")
+        let scalar = try updated.changingMemberType("values", to: "float")
+        XCTAssertEqual(try scalar.memberType("values"), "float")
+        XCTAssertTrue(scalar.dependencies.isEmpty)
+        for invalid in ["", "void", "const void", "int[0]", "int[2][4]", "int replacement", "int; char extra", "Payload"] {
+            XCTAssertThrowsError(try record.changingMemberType("values", to: invalid), invalid)
+        }
+        XCTAssertThrowsError(try record.changingMemberType("missing", to: "int"))
+    }
+
     private func token(_ name: String, after prefix: String, at address: UInt64? = nil) -> VariableReference {
         VariableReference(name: name, line: 0, column: prefix.utf16.count, address: address, access: .read)
     }

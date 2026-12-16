@@ -52,8 +52,8 @@ extension Workspace {
         if explicit == nil, tab == .pseudo {
             guard canEditPseudocode else { return nil }
             if let member = selectedMember {
-                // A field token also carries its base for Y. N belongs to
-                // the field or to nothing if its metadata became stale.
+                // A field token can also carry its base. A stale field must
+                // never redirect the rename to that variable.
                 guard pseudoMembers[member]?.isEmpty == false else { return nil }
                 return (.renameMember(member), function?.address ?? address)
             }
@@ -96,6 +96,9 @@ extension Workspace {
            selectedStackName == nil, selectedRegister == nil { return nil }
         if tab == .pseudo {
             guard canEditPseudocode else { return nil }
+            if decompiler == .kuna, let member = selectedMember {
+                return pseudoMembers[member]?.isEmpty == false ? function : nil
+            }
             if let selectedFunction { return editableFunction(selectedFunction) }
             if decompiler == .kuna {
                 guard let selectedVariable, pseudoReferences[selectedVariable]?.isEmpty == false else { return nil }
@@ -124,7 +127,10 @@ extension Workspace {
         case .setType:
             if target != address { select(target) }
             guard let owner = value == nil ? typeTarget : function else { NSSound.beep(); return }
-            if value == nil, let name = selectedStackName {
+            if value == nil, tab == .pseudo, decompiler == .kuna, let member = selectedMember {
+                dialogAddress = owner.address
+                dialog = .setMemberType(member)
+            } else if value == nil, let name = selectedStackName {
                 structDialog = StructTypeDialog(function: owner, variable: name, creating: false, isFrame: true)
             } else if value == nil, let register = selectedRegister {
                 structDialog = StructTypeDialog(function: owner, variable: nil, creating: false, register: register)
@@ -243,16 +249,23 @@ extension Workspace {
             log("Renamed \(old) to \(name) in \(info?.function(at: edit)?.displayName ?? edit.r2Address).")
             await refreshStackName(at: edit, from: old, to: name)
             guard session === engine else { return }
-        case .renameMember(let key):
-            let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard name != key.name else { return }
+        case .renameMember(let key), .setMemberType(let key):
+            let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let settingType = kind == .setMemberType(key)
+            guard settingType || input != key.name else { return }
             guard let database else { throw CancellationError() }
-            let result = try await session.renameMember(key, to: name, edits: database.typeEdits ?? TypeEdits())
+            let edits = database.typeEdits ?? TypeEdits()
+            let result = if settingType {
+                try await session.setMemberType(input, for: key, edits: edits, in: edit)
+            } else {
+                try await session.renameMember(key, to: input, edits: edits)
+            }
             guard session === engine else { return }
             self.database?.typeEdits = result.edits
-            await refreshMember(key, as: name, owners: result.owners)
+            await refreshMember(key, as: settingType ? key.name : input, owners: result.owners)
             guard session === engine else { return }
-            log("Renamed \(key.qualifiedName) to \(key.owner).\(name).")
+            if settingType { log("Set \(key.qualifiedName) to \(input).") }
+            else { log("Renamed \(key.qualifiedName) to \(key.owner).\(input).") }
         case .renameVariable(let old):
             guard let index = info?.functions.firstIndex(where: { $0.address == edit }) else { return }
             let name: String

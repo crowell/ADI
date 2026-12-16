@@ -8,6 +8,7 @@ struct TypeEdits: Codable, Equatable, Sendable {
     var frameTypes: [FrameTypeEdit]?
     var temporaryTypes: [TemporaryTypeEdit]?
     var importedMemberEdits: [ImportedMemberEdit]?
+    var importedMemberTypes: [ImportedMemberType]?
 
     var localNames: Set<String> {
         Set(declarations.compactMap { try? LocalDeclaration($0).name })
@@ -229,6 +230,37 @@ struct LocalDeclaration: Sendable {
     var command: String {
         let line = source.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return "\"td \(line)\""
+    }
+}
+
+extension LocalDeclaration {
+    private func memberIndex(_ member: String) throws -> Int {
+        guard kind == "struct" || kind == "union", let index = members.firstIndex(of: member) else {
+            throw TypeIssue("This member is no longer present in \(name).")
+        }
+        return index
+    }
+
+    func memberType(_ member: String) throws -> String {
+        let row = TypeDraft.Form.from(self).rows[try memberIndex(member)]
+        return row.type + (row.value.isEmpty ? "" : "[\(row.value)]")
+    }
+
+    func changingMemberType(_ member: String, to input: String) throws -> LocalDeclaration {
+        let index = try memberIndex(member)
+        var type = try CType.clean(input)
+        var length = ""
+        if let array = type.captures(#"([^\[\]]+)\[ ?([0-9]+) ?\]"#) {
+            type = array[0].stripped
+            length = array[1]
+        }
+        var dependencies = Set<String>()
+        let base = try CType.type(type, dependencies: &dependencies)
+        guard base != "void", base != "const void" else { throw TypeIssue("A field cannot have type void.") }
+        var form = TypeDraft.Form.from(self)
+        form.rows[index].type = base
+        form.rows[index].value = length
+        return try form.declaration(isEnum: false)
     }
 }
 

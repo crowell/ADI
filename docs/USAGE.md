@@ -129,6 +129,14 @@ ADI saves local declarations and imported field name changes in the analysis dat
 
 In a call like `sym._is_digit(c)`, click the function name and press **N** to rename the called function or **X** to see its callers. Clicking the name in the function declaration targets the function you are viewing. If ADI can’t resolve a call, it leaves Rename disabled.
 
+### Change a field type in Kuna
+
+In `stats->digitCount`, click `digitCount` and press **Y**. Check the owning type, such as `WordStats.digitCount`, then replace the current C type with `int`, `float`, `char *` or a fixed array such as `char[16]`. Enter only the type. Press **Return** to apply it. Clicking `stats` instead changes the variable’s type in this function.
+
+ADI updates **Local Types**, reanalyzes the current function and refreshes **X** references. Other functions use the new definition when opened or searched. The analysis database keeps the change across sessions. Unrelated structs with a field of the same name keep their own types.
+
+Changing a local field’s size can move later fields. The instructions still access the original offsets, so some expressions may show casts or raw offsets. Imported debug layouts keep their original field sizes and offsets. To undo a type change, press **Y** on the field and enter its previous type.
+
 ### Find variable and member references
 
 Click a variable in pseudocode and press **X**. The list includes the declaration and individual occurrences in that function, with the selected token highlighted in context. Access labels describe the displayed C expression. Use **Return** or double-click a row to select that occurrence in pseudocode. The disassembly and symbol tables continue to show address cross-references.

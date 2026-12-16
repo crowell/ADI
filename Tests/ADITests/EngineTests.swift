@@ -70,13 +70,23 @@ final class EngineTests: XCTestCase {
         database.setKunaEdits(try XCTUnwrap(signature.kunaEdits), at: writer.address)
         let original = MemberKey(owner: "WordStats", name: "digitCount")
         let key = MemberKey(owner: original.owner, name: "numericCharacters")
-        let change = try await engine.renameMember(original, to: key.name, edits: XCTUnwrap(database.typeEdits))
+        let previous = try XCTUnwrap(database.typeEdits)
+        do {
+            _ = try await engine.setMemberType("float", for: original, edits: previous, in: .max)
+            XCTFail("Saved a field type without reanalyzing the selected function")
+        } catch {}
+        let unchangedType = try await engine.memberType(for: original)
+        XCTAssertEqual(unchangedType, "unsigned int")
+        let typed = try await engine.setMemberType("float", for: original, edits: previous, in: writer.address)
+        XCTAssertTrue(typed.edits.declarations.first?.contains("float digitCount;") == true)
+        let change = try await engine.renameMember(original, to: key.name, edits: typed.edits)
         database.typeEdits = change.edits
         for function in functions {
             let body = try await engine.decompile(at: function.address, using: .kuna)
             XCTAssertNil(body.memberReferences[original])
             XCTAssertNotNil(body.memberReferences[key], body.code)
             XCTAssertFalse(body.code.contains("->digitCount"))
+            XCTAssertTrue(body.code.contains("float"), body.code)
         }
         do {
             try await engine.setLocalTypes([])
@@ -86,6 +96,8 @@ final class EngineTests: XCTestCase {
         defer { fresh.close() }
         let reopened = try await fresh.open(binary, restoring: database)
         XCTAssertTrue(reopened.warnings.isEmpty, "\(reopened.warnings)")
+        let restoredType = try await fresh.memberType(for: key)
+        XCTAssertEqual(restoredType, "float")
         if reopened.info.decompilers.contains(.r2ghidra) {
             let shared = try await fresh.decompile(at: writer.address, using: .r2ghidra)
             XCTAssertTrue(shared.code.contains("->numericCharacters"), shared.code)

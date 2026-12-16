@@ -187,6 +187,7 @@ final class WorkspaceTests: XCTestCase {
         model.selectedMember = field
         model.selectedReference = ref
         XCTAssertFalse(model.canRename, "A stale member must not redirect N to its base.")
+        XCTAssertFalse(model.canSetType, "A stale member must not redirect Y to its base.")
         model.pseudoMembers = [field: [ref]]
         XCTAssertTrue(model.canRename)
         model.perform(.rename)
@@ -196,7 +197,35 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(model.dialog, .memberReferences(field))
         model.dialog = nil
         model.perform(.setType)
+        XCTAssertEqual(model.dialog, .setMemberType(field))
+        XCTAssertNil(model.structDialog)
+        XCTAssertNil(model.typeDialog)
+        model.dialog = nil
+        model.selectedVariable = nil
+        XCTAssertTrue(model.canSetType, "A resolved field does not require a named base.")
+        model.selectedMember = nil
+        model.selectedVariable = local.name
+        model.selectedReference = local
+        model.perform(.setType)
         XCTAssertEqual(model.structDialog?.variable, local.name)
+    }
+
+    @MainActor
+    func testGhidraFieldTypeActionStillTargetsTheBase() async {
+        let model = Workspace()
+        defer { model.closeFile() }
+        model.info = info
+        model.address = 0x1004
+        model.tab = .pseudo
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        let ref = VariableReference(name: key.name, line: 1, column: 6, address: model.address, access: .read)
+        model.pseudoMembers = [key: [ref]]
+        model.selectedMember = key
+        model.selectedReference = ref
+        model.selectedVariable = "arg1"
+        model.perform(.setType)
+        XCTAssertEqual(model.structDialog?.variable, "arg1")
+        XCTAssertNil(model.dialog)
     }
 
     @MainActor
@@ -309,6 +338,33 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(results.hits.isEmpty)
         model.dialog = nil
 
+        model.perform(.setType)
+        let setFieldType = try XCTUnwrap(model.dialog)
+        XCTAssertEqual(setFieldType, .setMemberType(newKey))
+        XCTAssertNil(model.structDialog)
+        let before = try await model.engine.memberType(for: newKey)
+        XCTAssertEqual(before, "unsigned int")
+        let previousEdits = model.database?.typeEdits
+        do {
+            try await model.edit(setFieldType, text: "int; int unexpected")
+            XCTFail("A field type cannot introduce another member.")
+        } catch is TypeIssue {}
+        XCTAssertEqual(model.database?.typeEdits, previousEdits)
+        XCTAssertEqual(model.selectedReference, renamedAccesses.last)
+        try await model.edit(setFieldType, text: "int")
+        model.dialog = nil
+        let after = try await model.engine.memberType(for: newKey)
+        XCTAssertEqual(after, "int")
+        let typedAccesses = try XCTUnwrap(model.pseudoMembers[newKey])
+        XCTAssertEqual(typedAccesses.map(\.access), [.write, .read])
+        XCTAssertEqual(model.selectedMember, newKey)
+        XCTAssertEqual(model.selectedVariable, "stats")
+        XCTAssertEqual(model.variableJump?.member, newKey)
+        XCTAssertEqual(model.variableJump?.reference, typedAccesses.last)
+        let updated = try XCTUnwrap(model.types?.first { $0.name == key.owner })
+        XCTAssertNotEqual(updated.declaration, layout.declaration)
+        XCTAssertEqual(updated.members.map(\.offset), layout.members.map(\.offset))
+
         let saved = try Database.read(document)
         XCTAssertNil(saved.variableNames)
         XCTAssertNil(saved.typeEdits?.signatures[function.address])
@@ -318,9 +374,11 @@ final class WorkspaceTests: XCTestCase {
         defer { fresh.close() }
         let reopened = try await fresh.open(binary, restoring: saved)
         XCTAssertTrue(reopened.warnings.isEmpty, "\(reopened.warnings)")
+        let restoredType = try await fresh.memberType(for: newKey)
+        XCTAssertEqual(restoredType, "int")
         let restored = try await fresh.decompile(at: function.address, using: .kuna)
         XCTAssertEqual(restored.code, model.pseudocode)
-        XCTAssertEqual(restored.memberReferences[newKey], renamedAccesses)
+        XCTAssertEqual(restored.memberReferences[newKey], typedAccesses)
         XCTAssertNil(restored.memberReferences[key])
         let typed = try await model.engine.kunaTargets(at: function.address)
         let target = try XCTUnwrap(typed.first { $0.name == "stats" })

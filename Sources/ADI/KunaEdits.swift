@@ -55,9 +55,12 @@ struct KunaUpdate: Sendable {
 extension FunctionDeclaration {
     /// The entry address selects the function. Kuna still needs a legal C
     /// identifier inside the declaration, including for dotted r2 symbols.
-    func kunaAssertion(at address: UInt64) -> String {
-        let parameters = arguments.isEmpty ? "void" : arguments.joined(separator: ", ")
-        return "prototype \(address.r2Address) \(returnType) adi_fn(\(parameters))"
+    func kunaAssertion(at address: UInt64, typeNames: [String: String] = [:]) -> String {
+        let result = KunaRecordPlan.translate(returnType, names: typeNames)
+        var args = parameters.map { KunaRecordPlan.translate($0.type, names: typeNames) + " " + $0.name }
+        if arguments.last == "..." { args.append("...") }
+        let list = args.isEmpty ? "void" : args.joined(separator: ", ")
+        return "prototype \(address.r2Address) \(result) adi_fn(\(list))"
     }
 
     /// Show the saved prototype with any later parameter overrides, leaving

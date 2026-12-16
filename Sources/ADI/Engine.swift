@@ -272,6 +272,55 @@ final class R2Engine: @unchecked Sendable {
         try await withSession { try $0.memberOwners().related(to: name) }
     }
 
+    func memberType(for member: MemberKey) async throws -> String {
+        try await withSession { session in
+            let tag = try session.memberOwners().canonical(member.owner)
+            return try session.memberDeclaration(tag).memberType(member.name)
+        }
+    }
+
+    func setMemberType(_ type: String, for member: MemberKey, edits: TypeEdits, in address: UInt64? = nil) async throws
+        -> (edits: TypeEdits, owners: Set<String>) {
+        let job = address.map { _ in KunaJob() }
+        return try await withSession(job: job) { session in
+            let aliases = try session.memberOwners()
+            let tag = aliases.canonical(member.owner)
+            let owners = aliases.related(to: tag)
+            let record = try session.memberDeclaration(tag)
+            let updated = try record.changingMemberType(member.name, to: type)
+            guard updated.source != record.source else { return (edits, owners) }
+            var result = edits
+            let previous = session.localTypes
+            let local = previous.contains(where: { $0.name == tag })
+            if local {
+                result.declarations = try result.updating(updated, replacing: tag)
+                try session.replaceLocalTypes(result.declarations.map(LocalDeclaration.init))
+            } else {
+                try session.setImportedMemberType(member.name, in: record, to: updated, owners: owners)
+                let changes = session.importedRecords.values.flatMap(\.edits).sorted {
+                    ($0.owner, $0.index) < ($1.owner, $1.index)
+                }
+                result.importedMemberTypes = changes.isEmpty ? nil : changes
+            }
+            // The two engines accept different C subsets. Confirm the actual
+            // selected function before handing edits back to autosave.
+            if let job, let address {
+                do {
+                    let inferred = try session.inferKuna(job, at: address)
+                    _ = try session.renderKuna(job, inferred, at: address, edits: session.kunaEdits[address] ?? [])
+                } catch {
+                    if local {
+                        try session.replaceLocalTypes(previous)
+                    } else {
+                        try session.setImportedMemberType(member.name, in: updated, to: record, owners: owners)
+                    }
+                    throw error
+                }
+            }
+            return (result, owners)
+        }
+    }
+
     func renameMember(_ member: MemberKey, to name: String, edits: TypeEdits) async throws
         -> (edits: TypeEdits, owners: Set<String>) {
         try CType.renameIdentifier(name)
@@ -598,6 +647,18 @@ final class R2Engine: @unchecked Sendable {
             do { try await setLocalTypes(edits.declarations) }
             catch { warnings.append("Local types: \(error.localizedDescription)") }
         }
+        for change in edits.importedMemberTypes ?? [] {
+            if Task.isCancelled { break }
+            do {
+                try await withSession { session in
+                    let record = try session.memberDeclaration(change.owner)
+                    let updated = try record.changingMemberType(change.name, to: change.type)
+                    let owners = try session.memberOwners().related(to: change.owner)
+                    try session.setImportedMemberType(change.name, in: record, to: updated,
+                                                      owners: owners, restoring: change)
+                }
+            } catch { warnings.append("Type of \(change.owner).\(change.name): \(error.localizedDescription)") }
+        }
         for (address, text) in edits.signatures {
             if Task.isCancelled { break }
             guard let index = info.functions.firstIndex(where: { $0.address == address }) else { continue }
@@ -745,6 +806,7 @@ private final class Session: @unchecked Sendable {
     let kuna: URL?
     var kunaEdits = [UInt64: [KunaEdit]]()
     private var kunaMemberNames = KunaMemberNames()
+    var importedRecords = [String: KunaRecordOverride]()
     private(set) var renamedFunctions = [UInt64: String]()
     private let process = Process()
     private let input = Pipe()
@@ -977,6 +1039,68 @@ private extension Session {
         MemberOwners(aliases: try json("ttj") as? [String: String] ?? [:])
     }
 
+    func memberDeclaration(_ owner: String) throws -> LocalDeclaration {
+        try CType.name(owner)
+        if let local = localTypes.first(where: { $0.name == owner }) { return local }
+        let kind = try text("tk \(owner)")
+        guard kind == "struct" || kind == "union" else {
+            throw TypeIssue("No struct or union definition was found for \(owner).")
+        }
+        let record = try LocalDeclaration(text("\(kind == "struct" ? "tsc" : "tuc") \(owner)"))
+        guard record.name == owner, record.kind == kind else { throw TypeIssue("Could not read \(owner).") }
+        return record
+    }
+
+    func setImportedMemberType(_ name: String, in record: LocalDeclaration, to updated: LocalDeclaration,
+                               owners: Set<String>, restoring saved: ImportedMemberType? = nil) throws {
+        let owner = record.name, kind = record.kind
+        guard !localTypes.contains(where: { $0.name == owner }),
+              let index = record.members.firstIndex(of: name), updated.members == record.members else {
+            throw TypeIssue("The layout of \(owner) has changed.")
+        }
+        let key = "\(kind).\(owner).\(name)"
+        let original = try text("tk \(key)")
+        let parts = original.components(separatedBy: ",")
+        let old = TypeDraft.Form.from(record).rows[index]
+        let new = TypeDraft.Form.from(updated).rows[index]
+        // Use only parsed identifiers, types and numeric storage metadata in r2.
+        guard parts.count == 3, parts[0] == old.type, UInt64(parts[1]) != nil,
+              parts[2] == (old.value.isEmpty ? "0" : old.value) else {
+            throw TypeIssue("This imported field has an unsupported storage layout.")
+        }
+        var overrides = importedRecords[owner]?.edits ?? []
+        let initial = overrides.first { $0.index == index }?.descriptor ?? original
+        let change = ImportedMemberType(owner: owner, kind: kind, index: index, name: name,
+                                        descriptor: initial, type: try updated.memberType(name))
+        guard saved == nil || saved == change else { throw TypeIssue("The original field layout changed.") }
+        for dependency in updated.dependencies.subtracting(record.dependencies) { try checkDependency(dependency) }
+        let descriptor = "\(new.type),\(parts[1]),\(new.value.isEmpty ? "0" : new.value)"
+        let query = kind == "struct" ? "tsj" : "tuj"
+        func layout() throws -> [TypeInfo.Member] {
+            let row = try json("\(query) \(owner)") as? Row
+            let members = row?.recordMembers(owner: owner) ?? []
+            guard members.map(\.key.name) == record.members else {
+                throw TypeIssue("Cannot verify the imported layout of \(owner).")
+            }
+            return members
+        }
+        let before = try layout()
+        do {
+            try command("tk \(key)=\(descriptor)")
+            guard try text("tk \(key)") == descriptor, try layout() == before,
+                  try memberDeclaration(owner).source == updated.source else {
+                throw TypeIssue("Keep the imported field at its original size of \(before[index].size) bytes.")
+            }
+        } catch {
+            try command("tk \(key)=\(original)")
+            throw error
+        }
+        overrides.removeAll { $0.index == index }
+        if descriptor != initial { overrides.append(change) }
+        importedRecords[owner] = overrides.isEmpty ? nil :
+            KunaRecordOverride(declaration: updated, owners: owners, edits: overrides)
+    }
+
     /// Y in pseudocode can create a BP binding for a Ghidra local measured
     /// from the incoming SP. Project only those bindings, never a real BP
     /// variable that happens to have the same displacement.
@@ -1093,7 +1217,12 @@ private extension Session {
             throw TypeIssue("Duplicate member “\(new)” in \(owner).")
         }
         let descriptor = try text("tk \(key).\(old)")
-        let edit = ImportedMemberEdit(owner: owner, kind: kind, index: index, descriptor: descriptor,
+        // Renames replay before type changes. Retain the initial descriptor
+        // even when the member was retyped before it was renamed.
+        var record = importedRecords[owner]
+        let initial = record?.edits.first { $0.index == index }?.descriptor ?? descriptor
+        try record?.rename(old, to: new, index: index)
+        let edit = ImportedMemberEdit(owner: owner, kind: kind, index: index, descriptor: initial,
                                       original: old, name: new)
         guard !descriptor.isEmpty, saved == nil || saved == edit else {
             throw TypeIssue("The layout of \(owner) has changed.")
@@ -1110,6 +1239,7 @@ private extension Session {
                 throw TypeIssue("Radare2 did not accept the new member name.")
             }
             try command("tk \(key).\(old)=")
+            importedRecords[owner] = record
             kunaMemberNames.record(edit, owners: owners)
             return edit
         } catch {
@@ -1288,22 +1418,38 @@ private extension Session {
                     allowUnresolved: Bool = false)
         throws -> DecompiledFunction {
         guard let kuna else { throw EngineError(DecompilerBackend.kuna.unavailableMessage) }
-        var signatures = [String]()
+        var functions = [UInt64: FunctionDeclaration]()
         var required = Set<String>()
         if candidate != nil || !prototypes.isEmpty {
             for target in inferred.kunaFunctions(including: address).sorted() {
                 let declaration = candidate?.address == target ? candidate?.declaration : prototypes[target]
                 guard let declaration else { continue }
-                signatures.append(declaration.kunaAssertion(at: target))
+                functions[target] = declaration
                 required.formUnion(declaration.dependencies)
             }
         }
+        let plan = try KunaRecordPlan(records: importedRecords, code: inferred,
+                                      dependencies: required.union(edits.flatMap(\.dependencies)),
+                                      hasPrototype: functions[address] != nil)
+        if let signature = plan.returnPrototype {
+            functions[address] = signature
+            required.formUnion(signature.dependencies)
+        }
+        for definition in plan.definitions { required.formUnion(definition.dependencies) }
+        let signatures = functions.sorted { $0.key < $1.key }.map {
+            $0.value.kunaAssertion(at: $0.key, typeNames: plan.privateNames)
+        }
         func run(_ directives: [String], _ dependencies: Set<String>, _ targets: [TypeTarget]) throws -> DecompiledFunction {
-            let declarations = try kunaDeclarations(for: required.union(dependencies), in: inferred)
-            let definitions = declarations.map { "typedef " + $0.source.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            let requiredTypes = required.union(dependencies).subtracting(plan.privateNames.keys)
+            let declarations = try kunaDeclarations(for: requiredTypes, in: inferred)
+            let definitions = (declarations + plan.definitions).map {
+                "typedef " + $0.source.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            }
+            let supplied = declarations + plan.layouts
             var code = try job.run(executable: kuna, binary: binary, address: address, names: renamedFunctions,
-                                   declarations: declarations, assertions: definitions + signatures + directives, inferredTargets: targets)
-            try kunaMemberNames.apply(to: &code, supplied: declarations)
+                                   declarations: supplied, assertions: definitions + signatures + plan.applying(directives),
+                                   inferredTargets: targets, typeNames: plan.publicNames)
+            try kunaMemberNames.apply(to: &code, supplied: supplied)
             return code
         }
         // Calling conventions and argument types can change which locals
@@ -1311,7 +1457,7 @@ private extension Session {
         var baseline = inferred
         var appliedPrototypes = false
         do {
-            if !signatures.isEmpty { baseline = try run([], [], []) }
+            if !signatures.isEmpty || !plan.bindings.isEmpty { baseline = try run([], [], []) }
             appliedPrototypes = true
             return try baseline.renderingKunaEdits(edits, retype: run)
         } catch is CancellationError {
@@ -1322,6 +1468,7 @@ private extension Session {
             // signature. Keep the last successful pass usable for reset.
             baseline.unresolvedTypes = Set(edits.map(\.original))
             if !appliedPrototypes {
+                baseline.unresolvedTypes.formUnion(plan.privateNames.keys)
                 for target in inferred.kunaFunctions(including: address) {
                     if let prototype = prototypes[target] { baseline.unresolvedTypes.insert(prototype.name) }
                 }
@@ -1576,6 +1723,9 @@ private extension Session {
         }
         let removed = current.subtracting(next)
         if !removed.isEmpty {
+            for record in importedRecords.values where !record.declaration.dependencies.isDisjoint(with: removed) {
+                throw TypeIssue("The imported type \(record.declaration.name) still uses this type.")
+            }
             for (address, edits) in kunaEdits where edits.contains(where: { !$0.dependencies.isDisjoint(with: removed) }) {
                 throw TypeIssue("A Kuna variable at \(address.r2Address) still uses this type.")
             }

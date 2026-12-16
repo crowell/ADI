@@ -69,7 +69,7 @@ final class LinuxWorkspace {
     var memberIndex = MemberIndex()
     private enum MemberJump {
         case exact(PseudocodeHit)
-        case renamed(MemberKey, occurrence: Int, base: String?)
+        case edited(MemberKey, occurrence: Int, base: String?)
     }
     @ObservationIgnored private var pendingMemberJump: MemberJump?
     @ObservationIgnored var searchTask: Task<Void, Never>?
@@ -359,13 +359,14 @@ final class LinuxWorkspace {
         if view == .pseudo, let memberHit { pendingMemberJump = .exact(memberHit) }
     }
 
-    func refreshMember(_ old: MemberKey, as name: String) {
-        // Renaming can shift later columns on the same line. Track the
+    func refreshMember(_ old: MemberKey, as name: String? = nil) {
+        // Editing a member can shift later columns on the same line. Track the
         // occurrence within this owner's references across the refresh.
         let occurrence = reference.flatMap { code?.memberReferences[old]?.firstIndex(of: $0) }
         let base = variable
         select(address)
-        pendingMemberJump = .renamed(MemberKey(owner: old.owner, name: name), occurrence: occurrence ?? 0, base: base)
+        let key = MemberKey(owner: old.owner, name: name ?? old.name)
+        pendingMemberJump = .edited(key, occurrence: occurrence ?? 0, base: base)
         render()
     }
 
@@ -483,7 +484,7 @@ final class LinuxWorkspace {
                           value.memberReferences[key]?.contains(hit.reference) == true else { return }
                     member = key
                     reference = hit.reference
-                case .renamed(let key, let occurrence, let base):
+                case .edited(let key, let occurrence, let base):
                     guard let refs = value.memberReferences[key], refs.indices.contains(occurrence) else { return }
                     member = key
                     reference = refs[occurrence]

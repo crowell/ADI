@@ -634,7 +634,9 @@ private final class CodeTextView: NSTextView {
         let editableCall = listing == nil && contextToken.function.map(canEditFunction) == true
         if listing == nil {
             let contextVariable = contextToken.variable
-            if decompiler == .r2ghidra || contextVariable != nil {
+            if decompiler == .kuna, let member = contextToken.member {
+                add("Set type for \(member.qualifiedName)…", "y", .setType, forToken: true)
+            } else if decompiler == .r2ghidra || contextVariable != nil {
                 let command = decompiler == .kuna ? "Set type" : "Set struct type"
                 let title = contextVariable.map { "\(command) for \($0)…" } ?? "\(command)…"
                 let apply = menu.addItem(withTitle: title, action: #selector(applyStructType), keyEquivalent: contextVariable == nil ? "" : "y")

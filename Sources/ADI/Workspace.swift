@@ -6,6 +6,7 @@ enum Dialog: Hashable, Identifiable {
     case renameVariable(String)
     case renameStack(String)
     case renameMember(MemberKey)
+    case setMemberType(MemberKey)
     case memberReferences(MemberKey)
     var id: Self { self }
 }

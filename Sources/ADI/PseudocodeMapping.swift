@@ -1,6 +1,7 @@
 import Foundation
 
-/// In `arg1->count`, Y acts on the base variable while X and N target the field.
+/// Keep the receiver and field distinct. Kuna can retype the field itself,
+/// while r2ghidra's struct picker still operates on the receiver.
 struct PseudocodeSelection {
     var variable: String?
     var member: MemberKey?

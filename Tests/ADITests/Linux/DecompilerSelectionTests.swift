@@ -102,7 +102,7 @@ final class DecompilerSelectionTests: XCTestCase {
     }
 
     @MainActor
-    func testKunaRenameDistinguishesVariablesFromTheirFields() async throws {
+    func testKunaEditsDistinguishVariablesFromTheirFields() async throws {
         let previous = DecompilerBackend.preferred
         let model = workspace(kuna: true)
         defer {
@@ -137,6 +137,7 @@ final class DecompilerSelectionTests: XCTestCase {
         }
         for name in ["v1", "a0"] {
             click(name)
+            XCTAssertNil(model.selectedKunaField)
             model.rename()
             guard case .variable(let source) = model.edit else { return XCTFail("Missing variable prompt") }
             XCTAssertEqual(source, name)
@@ -150,12 +151,24 @@ final class DecompilerSelectionTests: XCTestCase {
         XCTAssertEqual(key, MemberKey(owner: "Stats", name: "count"))
         XCTAssertEqual(model.text, "count")
         model.dismiss()
+        XCTAssertEqual(model.selectedKunaField, key, "The field takes precedence over its base for Y")
+        let hit = try XCTUnwrap(model.reference)
+        model.select(PseudocodeSelection(member: key, reference: hit), at: 0x104)
+        XCTAssertEqual(model.selectedKunaField, key, "A field reached through X can have no base variable")
+        click("count")
         model.code?.memberReferences = [:]
         model.rename()
         XCTAssertNil(model.edit, "A stale field must not rename the base variable or function")
+        model.setType()
+        XCTAssertNil(model.searchTask, "A stale field must not open the base variable's type editor")
+        XCTAssertNil(model.edit)
         model.selectDecompiler(.r2ghidra)
         XCTAssertFalse(model.memberIndex === kunaIndex)
         XCTAssertNil(model.member)
+        model.code = code
+        click("count")
+        XCTAssertNil(model.selectedKunaField)
+        XCTAssertEqual(model.variable, "a0")
     }
 
     @MainActor

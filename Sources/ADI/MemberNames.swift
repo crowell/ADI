@@ -12,8 +12,23 @@ struct ImportedMemberEdit: Codable, Equatable, Sendable {
     var name: String
 }
 
+/// Identify an imported slot independently of its current spelling. On
+/// reopen, names are restored first and the original descriptor is verified
+/// before any type is written.
+struct ImportedMemberType: Codable, Equatable, Sendable {
+    let owner: String
+    let kind: String
+    let index: Int
+    var name: String
+    let descriptor: String
+    let type: String
+}
+
 extension TypeEdits {
     mutating func record(_ edit: ImportedMemberEdit) {
+        if let i = importedMemberTypes?.firstIndex(where: { $0.owner == edit.owner && $0.index == edit.index }) {
+            importedMemberTypes?[i].name = edit.name
+        }
         var entries = importedMemberEdits ?? []
         // Preserve order when names have been reused between different slots.
         if var last = entries.last, last.owner == edit.owner, last.index == edit.index,
