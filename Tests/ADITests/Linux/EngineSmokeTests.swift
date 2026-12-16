@@ -544,7 +544,11 @@ final class LinuxEngineSmokeTests: XCTestCase {
     func testDesktopSelectionAndDatabaseRoundTrip() async throws {
         let binary = try compileWordCount()
         let workspace = LinuxWorkspace()
-        defer { workspace.close() }
+        let previous = DecompilerBackend.preferred
+        defer {
+            workspace.close()
+            DecompilerBackend.preferred = previous
+        }
         func waitForDesktop() async throws {
             for _ in 0..<500 {
                 if workspace.opening == nil && workspace.loadingViews.isEmpty && !workspace.saving {
@@ -562,7 +566,12 @@ final class LinuxEngineSmokeTests: XCTestCase {
         let entry = try XCTUnwrap(workspace.info?.entry)
         let helper = try XCTUnwrap(workspace.info?.functions.first { $0.displayName == "analyze_text" })
         XCTAssertFalse(workspace.blocks.isEmpty)
+        workspace.selectDecompiler(.pdc)
         workspace.display(.pseudo)
+        try await waitForDesktop()
+        XCTAssertFalse(try XCTUnwrap(workspace.code).code.isEmpty)
+        // The prototype editor needs resolved function tokens from Ghidra.
+        workspace.selectDecompiler(.r2ghidra)
         try await waitForDesktop()
         let code = try XCTUnwrap(workspace.code)
         let call = try XCTUnwrap(code.functionReferences.values.joined().first { $0.name.contains("analyze_text") })
