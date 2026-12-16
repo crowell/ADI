@@ -10,6 +10,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - name: Fetch the Windows Server base image while compiling
+        run: |
+          $image = ((Get-Content Windows\Dockerfile | Where-Object { $_ -like 'FROM *' }) -split ' ')[1]
+          Start-Process docker -ArgumentList 'pull', $image -RedirectStandardOutput "$env:RUNNER_TEMP\docker-pull.log" -RedirectStandardError "$env:RUNNER_TEMP\docker-pull.err"
       - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
         with:
           swift-version: swift-6.2.4-release

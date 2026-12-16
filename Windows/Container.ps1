@@ -31,6 +31,10 @@ $probe = docker run --rm --entrypoint 'C:\ADI\r2\bin\radare2.exe' adi:windows-te
 if ($LASTEXITCODE -or !($probe -match 'Ghidra')) { throw 'Container could not load r2ghidra' }
 New-Item -ItemType Directory -Force "$build\captures" | Out-Null
 $capture = [guid]::NewGuid().ToString() + '.png'
-docker run --rm --mount "type=bind,source=$build\captures,target=C:\captures" --env "QTSWIFTUI_SCREENSHOT=C:\captures\$capture" adi:windows-test
+# FreeType can read the host's installed fonts without installing them in the image.
+docker run --rm `
+    --mount "type=bind,source=$build\captures,target=C:\captures" `
+    --mount "type=bind,source=$env:WINDIR\Fonts,target=C:\HostFonts,readonly" `
+    --env "QT_QPA_FONTDIR=C:\HostFonts" --env "QTSWIFTUI_SCREENSHOT=C:\captures\$capture" adi:windows-test
 if ($LASTEXITCODE -or !(Test-Path "$build\captures\$capture")) { throw 'Container smoke test failed' }
 Move-Item -Force "$build\captures\$capture" "$build\captures\desktop.png"

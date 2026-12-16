@@ -195,6 +195,10 @@ struct Desktop: View {
                 Text(function.displayName).lineLimit(1)
                 Spacer(minLength: 2)
                 Text(function.address.hex).font(.system(size: 12, design: .monospaced))
+                    #if os(Windows)
+                    // The native scrollbar occupies the trailing edge of the Qt scroll area.
+                    .fixedSize().padding(.trailing, 16)
+                    #endif
             }
             .padding(.horizontal, 9).frame(maxWidth: .infinity, minHeight: 23)
             .foregroundStyle(active ? Color.white : Ink.dark)
