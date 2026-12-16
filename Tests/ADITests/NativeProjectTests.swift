@@ -3,7 +3,7 @@ import XCTest
 @testable import ADI
 
 final class NativeProjectTests: XCTestCase {
-    private func fixture() throws -> (URL, URL) {
+    func fixture() throws -> (URL, URL) {
         let files = FileManager.default
         let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
         try files.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -14,7 +14,7 @@ final class NativeProjectTests: XCTestCase {
         return (binary, folder.appendingPathComponent("A project; copy.RPRJ"))
     }
 
-    private func radare(_ binary: URL, _ commands: String) throws -> String {
+    func radare(_ binary: URL, _ commands: String) throws -> String {
         let process = Process(), pipe = Pipe()
         process.executableURL = try RadareExecutable.locate(in: ProcessInfo.processInfo.environment)
         process.currentDirectoryURL = binary.deletingLastPathComponent()
@@ -28,10 +28,87 @@ final class NativeProjectTests: XCTestCase {
         return String(decoding: output, as: UTF8.self)
     }
 
+    func testLargeAnnotationsSurviveExportReopenAndAutosave() async throws {
+        let (binary, file) = try fixture()
+        let engine = R2Engine()
+        defer { engine.close(waitForExit: true) }
+        let info = try await engine.open(binary)
+        var edits = try Database(binary: binary)
+        for i in 0..<800 { edits.comments[info.entry + UInt64(i)] = "note \(i)" }
+        let writer = try await engine.saveAs(file, edits: edits)
+        defer { writer.close(waitForExit: true) }
+        let reader = R2Engine()
+        defer { reader.close(waitForExit: true) }
+        let reopened = try await reader.openDocument(file)
+        XCTAssertEqual(reopened.edits.comments[info.entry + 799], "note 799")
+        let copy = binary.deletingLastPathComponent().appendingPathComponent("copy.rprj")
+        try await reader.persist(reopened.edits, to: copy)
+        let saved = try radare(binary, "prj load copy.rprj;tk adi.annotations.v1")
+        XCTAssertTrue(saved.contains("parts."), saved)
+        let annotations = try ProjectAnnotations.read { query in
+            try radare(binary, "prj load copy.rprj;\(query)").trimmingCharacters(in: .newlines)
+        }
+        XCTAssertTrue(try XCTUnwrap(annotations).commented.isSuperset(of: edits.comments.keys))
+    }
+
+    func testAnnotationPartsAreVerifiedAndRemovedWhenShrinking() throws {
+        var keys = [String: String]()
+        func query(_ command: String) -> String {
+            XCTAssertLessThan(command.utf8.count, 4094)
+            let parts = command.dropFirst(3).split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let key = String(parts[0])
+            if parts.count == 2 { keys[key] = parts[1].isEmpty ? nil : String(parts[1]) }
+            return keys[key] ?? ""
+        }
+        let (binary, _) = try fixture()
+        var edits = try Database(binary: binary)
+        for i in 0..<2_000 { edits.comments[UInt64(i)] = "ok" }
+        try ProjectAnnotations(edits).write(using: query)
+        let key = ProjectAnnotations.key
+        XCTAssertGreaterThan(keys.count, 2)
+        keys[key + ".1"] = keys[key + ".0"]
+        XCTAssertThrowsError(try ProjectAnnotations.read(using: query))
+        keys[key + ".0"] = nil
+        XCTAssertThrowsError(try ProjectAnnotations.read(using: query))
+        edits.comments = [:]
+        try ProjectAnnotations(edits).write(using: query)
+        XCTAssertEqual(Array(keys.keys), [key])
+        XCTAssertEqual(try ProjectAnnotations.read(using: query)?.commented, [])
+    }
+
+    func testNativeBreakpointActionSurvivesAnUnrelatedEdit() async throws {
+        let (binary, _) = try fixture()
+        let file = binary.deletingLastPathComponent().appendingPathComponent("bp.rprj")
+        _ = try radare(binary, "db entry0;dbc entry0 ?e review-marker;prj save bp.rprj")
+        let snapshot = try NativeProject(file)
+        let site = try XCTUnwrap(snapshot.actions.keys.first)
+        let marker = Data("?e review-marker".utf8)
+        XCTAssertEqual(snapshot.actions[site]?.command, marker)
+        let input = file.deletingLastPathComponent().appendingPathComponent("staged.rprj")
+        try snapshot.sessionData.write(to: input)
+        XCTAssertTrue(try NativeProject(input).actions.isEmpty)
+
+        let engine = R2Engine()
+        defer { engine.close(waitForExit: true) }
+        var opened = try await engine.openDocument(file)
+        try await engine.comment(at: site, text: "unrelated comment")
+        opened.edits.comments[site] = "unrelated comment"
+        try await engine.persist(opened.edits, to: file)
+        let result = try radare(binary, "prj load bp.rprj;dbj;CCj")
+        XCTAssertTrue(result.contains("review-marker"), result)
+        XCTAssertTrue(result.contains("unrelated comment"), result)
+        // Deleting and re-adding a breakpoint must not revive an old action.
+        opened.edits.breakpoints = []
+        try await engine.persist(opened.edits, to: file)
+        opened.edits.breakpoints = [site]
+        try await engine.persist(opened.edits, to: file)
+        XCTAssertTrue(try NativeProject(file).actions.isEmpty)
+    }
+
     func testNativeSaveAndExternalChanges() async throws {
         let (binary, file) = try fixture()
         let engine = R2Engine()
-        defer { engine.close() }
+        defer { engine.close(waitForExit: true) }
         let info = try await engine.open(binary)
         let entry = try XCTUnwrap(info.function(at: info.entry)).address
         var edits = try Database(binary: binary)
@@ -41,7 +118,7 @@ final class NativeProjectTests: XCTestCase {
         edits.typeEdits = TypeEdits(declarations: ["struct SavedPair { int left; int right; };"])
         edits.setVariableNames([.init(storage: .parameter(0), name: "savedArg")], at: entry)
         let writer = try await engine.saveAs(file, edits: edits)
-        defer { writer.close() }
+        defer { writer.close(waitForExit: true) }
         XCTAssertEqual(try Data(contentsOf: file).prefix(4), Data("RPRJ".utf8))
         let copy = binary.deletingLastPathComponent().appendingPathComponent("input.rprj")
         try FileManager.default.copyItem(at: file, to: copy)
@@ -51,7 +128,7 @@ final class NativeProjectTests: XCTestCase {
         XCTAssertTrue(output.contains("SavedPair"))
         let changed = binary.deletingLastPathComponent().appendingPathComponent("changed.rprj")
         let reader = R2Engine()
-        defer { reader.close() }
+        defer { reader.close(waitForExit: true) }
         let result = try await reader.openDocument(changed)
         XCTAssertEqual(result.binary, binary)
         XCTAssertEqual(result.info.format, info.format)
@@ -69,7 +146,7 @@ final class NativeProjectTests: XCTestCase {
         try await reader.comment(at: entry, text: "second edit")
         try await reader.persist(next, to: changed)
         let reread = R2Engine()
-        defer { reread.close() }
+        defer { reread.close(waitForExit: true) }
         let saved = try await reread.openDocument(changed)
         XCTAssertEqual(saved.edits.comments[entry], "second edit")
         XCTAssertEqual(saved.edits.breakpoints, [])
@@ -79,12 +156,14 @@ final class NativeProjectTests: XCTestCase {
         let (binary, _) = try fixture()
         _ = try radare(binary, "af-*;prj save external.rprj")
         let file = binary.deletingLastPathComponent().appendingPathComponent("external.rprj")
-        let engine = R2Engine()
-        defer { engine.close() }
-        let result = try await engine.openDocument(file)
-        XCTAssertEqual(result.binary, binary)
-        XCTAssertTrue(result.info.functions.isEmpty)
-        XCTAssertFalse(result.info.sections.isEmpty)
+        do {
+            let engine = R2Engine()
+            defer { engine.close(waitForExit: true) }
+            let result = try await engine.openDocument(file)
+            XCTAssertEqual(result.binary, binary)
+            XCTAssertTrue(result.info.functions.isEmpty)
+            XCTAssertFalse(result.info.sections.isEmpty)
+        }
         try FileManager.default.removeItem(at: binary)
         XCTAssertThrowsError(try NativeProject(file))
     }
@@ -110,7 +189,10 @@ final class NativeProjectTests: XCTestCase {
         XCTAssertNil(model.failure)
         #else
         let model = LinuxWorkspace(desktopURL: binary.appendingPathExtension("json"))
-        defer { model.close() }
+        defer {
+            model.engine.close(waitForExit: true)
+            model.close()
+        }
         func waitForSave() async throws {
             for _ in 0..<500 where model.saving || model.opening != nil || model.loading {
                 try await Task.sleep(for: .milliseconds(20))
@@ -136,7 +218,7 @@ final class NativeProjectTests: XCTestCase {
         #endif
         XCTAssertEqual(try Database.read(legacy).comments[info.entry], "ADI comment")
         let reader = R2Engine()
-        defer { reader.close() }
+        defer { reader.close(waitForExit: true) }
         let opened = try await reader.openDocument(project)
         XCTAssertEqual(opened.edits.comments[info.entry], "native comment")
     }

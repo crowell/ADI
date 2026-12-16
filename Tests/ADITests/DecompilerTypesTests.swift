@@ -19,7 +19,7 @@ final class DecompilerTypesTests: XCTestCase {
         XCTAssertFalse(edit.matchesStorage(TypeTarget(name: "value", type: "Stats", storage: .stack(-56)), restoring: true))
     }
 
-    private func compileSample() throws -> URL {
+    func compileSample() throws -> URL {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
