@@ -137,7 +137,7 @@ final class DecompilerSelectionTests: XCTestCase {
         }
         for name in ["v1", "a0"] {
             click(name)
-            XCTAssertNil(model.selectedKunaField)
+            XCTAssertNil(model.selectedTypeField)
             model.rename()
             guard case .variable(let source) = model.edit else { return XCTFail("Missing variable prompt") }
             XCTAssertEqual(source, name)
@@ -151,10 +151,10 @@ final class DecompilerSelectionTests: XCTestCase {
         XCTAssertEqual(key, MemberKey(owner: "Stats", name: "count"))
         XCTAssertEqual(model.text, "count")
         model.dismiss()
-        XCTAssertEqual(model.selectedKunaField, key, "The field takes precedence over its base for Y")
+        XCTAssertEqual(model.selectedTypeField, key, "The field takes precedence over its base for Y")
         let hit = try XCTUnwrap(model.reference)
         model.select(PseudocodeSelection(member: key, reference: hit), at: 0x104)
-        XCTAssertEqual(model.selectedKunaField, key, "A field reached through X can have no base variable")
+        XCTAssertEqual(model.selectedTypeField, key, "A field reached through X can have no base variable")
         click("count")
         model.code?.memberReferences = [:]
         model.rename()
@@ -167,7 +167,7 @@ final class DecompilerSelectionTests: XCTestCase {
         XCTAssertNil(model.member)
         model.code = code
         click("count")
-        XCTAssertNil(model.selectedKunaField)
+        XCTAssertNil(model.selectedTypeField)
         XCTAssertEqual(model.variable, "a0")
     }
 

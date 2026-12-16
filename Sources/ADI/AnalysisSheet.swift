@@ -397,7 +397,7 @@ struct AnalysisSheet: View {
             key("G", "Jump to an address or symbol")
             key("X", "List references to an operand, field, variable or address")
             key("N", "Rename a field, local, stack variable, argument, string label or function")
-            key("Y", "Set a variable or Kuna field type, or edit a function prototype")
+            key("Y", "Set a variable or field type, or edit a function prototype")
             key("⇧F1", "Open Local Types")
             key("⌃I  /  ⌃E", "Add or edit a local type")
             key("⇧⌘D", "Float or dock the current tab")

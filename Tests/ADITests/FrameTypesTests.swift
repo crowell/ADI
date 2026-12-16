@@ -273,14 +273,32 @@ extension EngineTests {
         model.dialog = nil
         try await waitForFrame(model)
         try check(model, "totals.digitCount")
-        XCTAssertEqual(model.selectedOperand?.member, MemberKey(owner: "Stats", name: "digitCount"))
+        let key = MemberKey(owner: "Stats", name: "digitCount")
+        XCTAssertEqual(model.selectedOperand?.member, key)
+        XCTAssertTrue(model.canSetType)
+        model.perform(.setType)
+        XCTAssertEqual(model.dialog, .setMemberType(key))
+        XCTAssertNil(model.structDialog)
+        try await model.edit(XCTUnwrap(model.dialog), text: "int")
+        model.dialog = nil
+        try check(model, "totals.digitCount")
+        XCTAssertEqual(model.selectedOperand?.member, key)
 
         let next = try await reopenFrame(model)
         defer { next.closeFile() }
+        let fieldType = try await next.engine.memberType(for: key)
+        XCTAssertEqual(fieldType, "int")
         try check(next, "totals.digitCount")
         next.setGraphMode(true)
         try await waitForFrame(next)
         try check(next, "totals.digitCount")
+        // The machine code still accesses four bytes after the field shrinks.
+        next.selectOperand(at: site, token: AssemblyToken(text: key.name, member: key))
+        next.perform(.setType)
+        try await next.edit(XCTUnwrap(next.dialog), text: "char")
+        next.dialog = nil
+        try check(next, "var_30h")
+        XCTAssertNil(next.selectedOperand)
         let restored = try await next.engine.frameTypeTarget(at: function.address, named: "totals")
         try await next.resetFrameType(restored, in: function)
         try check(next, "var_30h")

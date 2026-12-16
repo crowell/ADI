@@ -103,7 +103,7 @@ In the ARM64 WordCount example, try `totals` in `count_words` (often `var_28h` w
 
 Select `var_28h`, press **Y**, and apply `WordStats` as a **Value**. If `digitCount` is eight bytes into the struct, the load and store at `[SP, 0x30]` now show `[var_28h.digitCount]` in the graph and linear listing. This works even when radare2 gave the field its own name, such as `var_30h`. With the bundled sample’s debug symbols, look for `[totals.digits]`.
 
-Click **var_28h** to rename it with **N**, change its type with **Y**, or list local uses with **X**. Click **digitCount** to rename the field across the type with **N** or search its pseudocode references with **X**. ADI uses the saved layout and names each time it opens a database.
+Click `var_28h` to edit the stack variable. Click `digitCount` to edit the field across all functions. For either selection, **N** renames it, **Y** changes its type and **X** lists references.
 
 ADI labels direct ARM64 loads and stores and size-qualified x86 stack accesses at known field offsets. A stack slot holding a pointer still displays its own name. Padding, indexed accesses, register pairs, ambiguous fields and copies spanning multiple members keep their original operands.
 
@@ -117,7 +117,9 @@ ADI follows the value at the selected instruction. Reusing that register for a d
 
 In pseudocode, click `arg1` in `count_char`, press **Y**, select `WordStats` and choose **Pointer \***. In ADI View, a direct load through `X0` now reads `LDR W8, [X0,#WordStats.digitCount]`. WordCount saves that argument across a call and reloads it into `X9`, so the field appears as `[X9,#WordStats.digitCount]` there. In the bundled sample, look for `[X9,#Counts.digits]`.
 
-Click the field name and press **X** for references or **N** to rename the member. Click the register separately to see its local uses. ADI uses r2ghidra’s instruction address for each pointer access, checks the layout, width and access direction, and keeps the raw operand whenever it cannot verify a match. The same pointer type and field names are restored from the analysis database.
+In the graph or text listing, click `WordStats.digitCount` and press **N** to rename the field, **Y** to [change its type](#change-a-field-type-in-adi-view-or-kuna) or **X** to see its reads and writes. You can press **Y** immediately after renaming. Clicking `X9` selects the register separately.
+
+ADI uses r2ghidra’s instruction address for each pointer access, checks the layout, width and access direction, and keeps the raw operand whenever it cannot verify a match.
 
 ### Rename a field or called function
 
@@ -129,11 +131,11 @@ ADI saves local declarations and imported field name changes in the analysis dat
 
 In a call like `sym._is_digit(c)`, click the function name and press **N** to rename the called function or **X** to see its callers. Clicking the name in the function declaration targets the function you are viewing. If ADI can’t resolve a call, it leaves Rename disabled.
 
-### Change a field type in Kuna
+### Change a field type in ADI View or Kuna
 
-In `stats->digitCount`, click `digitCount` and press **Y**. Check the owning type, such as `WordStats.digitCount`, then replace the current C type with `int`, `float`, `char *` or a fixed array such as `char[16]`. Enter only the type. Press **Return** to apply it. Clicking `stats` instead changes the variable’s type in this function.
+In ADI View, click `WordStats.digitCount` or the `digitCount` part of `var_28h.digitCount`. In Kuna pseudocode, click `digitCount` in `stats->digitCount`. Press **Y** and check the owning type in the dialog. Replace the current C type with `int`, `float`, `char *` or a fixed array such as `char[16]`. Enter only the type and press **Return**.
 
-ADI updates **Local Types**, reanalyzes the current function and refreshes **X** references. Other functions use the new definition when opened or searched. The analysis database keeps the change across sessions. Unrelated structs with a field of the same name keep their own types.
+ADI updates **Local Types**, refreshes any open disassembly and pseudocode panes, and rebuilds **X** references on demand. Both decompilers use the updated definition across functions. The analysis database keeps the change across sessions. Unrelated structs with a field of the same name keep their own types.
 
 Changing a local field’s size can move later fields. The instructions still access the original offsets, so some expressions may show casts or raw offsets. Imported debug layouts keep their original field sizes and offsets. To undo a type change, press **Y** on the field and enter its previous type.
 

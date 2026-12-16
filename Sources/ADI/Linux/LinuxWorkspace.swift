@@ -360,13 +360,19 @@ final class LinuxWorkspace {
     }
 
     func refreshMember(_ old: MemberKey, as name: String? = nil) {
-        // Editing a member can shift later columns on the same line. Track the
-        // occurrence within this owner's references across the refresh.
-        let occurrence = reference.flatMap { code?.memberReferences[old]?.firstIndex(of: $0) }
-        let base = variable
-        select(address)
         let key = MemberKey(owner: old.owner, name: name ?? old.name)
-        pendingMemberJump = .edited(key, occurrence: occurrence ?? 0, base: base)
+        if tab == .disassembly, member == old {
+            select(address, AssemblyToken(text: key.name, member: key))
+        } else if tab == .pseudo, member == old {
+            // Editing a member can shift later columns on the same line. Track the
+            // occurrence within this owner's references across the refresh.
+            let occurrence = reference.flatMap { code?.memberReferences[old]?.firstIndex(of: $0) }
+            let base = variable
+            select(address)
+            pendingMemberJump = .edited(key, occurrence: occurrence ?? 0, base: base)
+        } else {
+            select(address)
+        }
         render()
     }
 
@@ -432,6 +438,10 @@ final class LinuxWorkspace {
                 }
                 guard !Task.isCancelled else { return }
                 loadingViews.remove(view)
+                // A narrower field may no longer cover this load or store.
+                if view == .disassembly, tab == view, operand?.member != nil, selectedTypeField == nil {
+                    select(address)
+                }
             }
         }
     }

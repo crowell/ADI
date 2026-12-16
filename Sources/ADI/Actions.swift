@@ -27,11 +27,11 @@ extension Workspace {
         return RegisterSelection(name: operand.text, address: line.address)
     }
 
-    private var selectedAssemblyMember: MemberKey? {
-        guard tab == .disassembly, let member = selectedOperand?.member,
+    var selectedAssemblyMember: MemberKey? {
+        guard tab == .disassembly, let operand = selectedOperand, operand.member != nil,
               !loadingViews.contains(.disassembly), viewErrors[.disassembly] == nil,
-              line(at: address)?.assemblyMember == member else { return nil }
-        return member
+              line(at: address)?.hasMemberOperand(operand) == true else { return nil }
+        return operand.member
     }
 
     var canEditPseudocode: Bool {
@@ -69,8 +69,8 @@ extension Workspace {
             if decompiler == .kuna { return nil }
         }
         if explicit == nil, tab == .disassembly, let operand = selectedOperand {
-            if let member = selectedAssemblyMember {
-                return (.renameMember(member), address)
+            if operand.member != nil {
+                return selectedAssemblyMember.map { (.renameMember($0), address) }
             }
             if let name = selectedStackName, let function {
                 return (.renameStack(name), function.address)
@@ -91,23 +91,30 @@ extension Workspace {
 
     var canRename: Bool { active && renameTarget(at: nil) != nil }
 
-    private var typeTarget: FunctionInfo? {
-        if tab == .disassembly, let operand = selectedOperand, operand.target == nil,
-           selectedStackName == nil, selectedRegister == nil { return nil }
+    private func typeTarget(at explicit: UInt64?) -> (FunctionInfo, MemberKey?)? {
+        if let explicit { return info?.function(at: explicit).map { ($0, nil) } }
+        if tab == .disassembly, let operand = selectedOperand {
+            if operand.member != nil {
+                guard let function, let member = selectedAssemblyMember else { return nil }
+                return (function, member)
+            }
+            if operand.target == nil, selectedStackName == nil, selectedRegister == nil { return nil }
+        }
         if tab == .pseudo {
             guard canEditPseudocode else { return nil }
             if decompiler == .kuna, let member = selectedMember {
-                return pseudoMembers[member]?.isEmpty == false ? function : nil
+                guard let function, pseudoMembers[member]?.isEmpty == false else { return nil }
+                return (function, member)
             }
-            if let selectedFunction { return editableFunction(selectedFunction) }
+            if let selectedFunction { return editableFunction(selectedFunction).map { ($0, nil) } }
             if decompiler == .kuna {
                 guard let selectedVariable, pseudoReferences[selectedVariable]?.isEmpty == false else { return nil }
             }
         }
-        return function
+        return function.map { ($0, nil) }
     }
 
-    var canSetType: Bool { active && typeTarget != nil }
+    var canSetType: Bool { active && typeTarget(at: nil) != nil }
 
     func presentStringRename(at address: UInt64) {
         guard active, strings?.contains(where: { $0.address == address && $0.label != nil }) == true else { return }
@@ -126,8 +133,8 @@ extension Workspace {
         switch action {
         case .setType:
             if target != address { select(target) }
-            guard let owner = value == nil ? typeTarget : function else { NSSound.beep(); return }
-            if value == nil, tab == .pseudo, decompiler == .kuna, let member = selectedMember {
+            guard let (owner, member) = typeTarget(at: value) else { NSSound.beep(); return }
+            if let member {
                 dialogAddress = owner.address
                 dialog = .setMemberType(member)
             } else if value == nil, let name = selectedStackName {
@@ -250,13 +257,17 @@ extension Workspace {
             await refreshStackName(at: edit, from: old, to: name)
             guard session === engine else { return }
         case .renameMember(let key), .setMemberType(let key):
+            if tab == .disassembly, selectedAssemblyMember != key {
+                throw TypeIssue("Select the member again in ADI View.")
+            }
             let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let settingType = kind == .setMemberType(key)
             guard settingType || input != key.name else { return }
             guard let database else { throw CancellationError() }
             let edits = database.typeEdits ?? TypeEdits()
+            let validateKuna = decompiler == .kuna && info?.decompilers.contains(.kuna) == true
             let result = if settingType {
-                try await session.setMemberType(input, for: key, edits: edits, in: edit)
+                try await session.setMemberType(input, for: key, edits: edits, in: validateKuna ? edit : nil)
             } else {
                 try await session.renameMember(key, to: input, edits: edits)
             }

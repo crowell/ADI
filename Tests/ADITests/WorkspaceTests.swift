@@ -211,6 +211,42 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testAssemblyFieldActionsRequireTheCurrentOperand() async throws {
+        let model = Workspace()
+        defer { model.closeFile() }
+        model.info = info
+        model.graphEnabled = false
+        model.address = 0x1004
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        let field = AssemblyToken(text: key.name, member: key)
+        let row = Instruction(address: model.address, bytes: "080840b9", opcode: "ldr w8, [x0,#WordStats.digitCount]",
+                              type: "load", comment: "", stackVariableNames: [key.name], pointerMember: key)
+        model.instructions = [row]
+        model.selectOperand(at: row.address, token: field)
+        XCTAssertEqual(CodeListing.typeMenuTitle(for: field, arm: true) { _ in true }, "Set type for WordStats.digitCount…")
+        XCTAssertTrue(model.canRename && model.canSetType)
+        // Explicit function actions from another pane bypass the field.
+        model.perform(.setType, at: row.address)
+        XCTAssertNotNil(model.typeDialog)
+        XCTAssertNil(model.dialog)
+        model.typeDialog = nil
+        model.loadingViews.insert(.disassembly)
+        XCTAssertFalse(model.canRename)
+        XCTAssertFalse(model.canSetType)
+        model.loadingViews.remove(.disassembly)
+        model.perform(.setType)
+        let dialog = try XCTUnwrap(model.dialog)
+        XCTAssertEqual(dialog, .setMemberType(key))
+        model.instructions[0].pointerMember = MemberKey(owner: "Other", name: key.name)
+        XCTAssertFalse(model.canRename)
+        XCTAssertFalse(model.canSetType)
+        do {
+            try await model.edit(dialog, text: "int")
+            XCTFail("The selected operand changed while the editor was open.")
+        } catch is TypeIssue {}
+    }
+
+    @MainActor
     func testGhidraFieldTypeActionStillTargetsTheBase() async {
         let model = Workspace()
         defer { model.closeFile() }

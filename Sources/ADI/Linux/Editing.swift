@@ -57,22 +57,35 @@ extension LinuxWorkspace {
         return name
     }
 
-    var selectedKunaField: MemberKey? {
+    var selectedTypeField: MemberKey? {
+        if tab == .disassembly {
+            guard let operand, operand.member == member, selectedLine?.hasMemberOperand(operand) == true else { return nil }
+            return member
+        }
         guard tab == .pseudo, decompiler == .kuna, let member,
               let refs = code?.memberReferences[member], !refs.isEmpty,
               reference.map({ refs.contains($0) }) ?? true else { return nil }
         return member
     }
 
+    // A field can carry its base variable or share a name with a stack
+    // slot. A stale selection must never redirect N or Y to either one.
+    private func canEditSelection() -> Bool {
+        guard !loading, !renderFailed else { return false }
+        if tab == .disassembly, member != nil || operand?.member != nil, selectedTypeField == nil {
+            error = "Select a struct member in ADI View."
+            return false
+        }
+        if tab == .pseudo, decompiler == .kuna, member != nil, selectedTypeField == nil {
+            error = "Select a struct member in the current pseudocode."
+            return false
+        }
+        return true
+    }
+
     func rename() {
-        guard !loading, !renderFailed else { return }
-        // A field selection may also carry the base variable. Stale selections
-        // must never fall through to that variable or the enclosing function.
+        guard canEditSelection() else { return }
         if let member {
-            if tab == .pseudo, decompiler == .kuna, selectedKunaField == nil {
-                error = "Select a struct member in the current pseudocode."
-                return
-            }
             prompt(.field(member), member.name)
             return
         }
@@ -95,19 +108,15 @@ extension LinuxWorkspace {
     }
 
     func setType() {
-        guard let function, !loading, !renderFailed else { return }
+        guard let function, canEditSelection() else { return }
         let backend = decompiler
         let kuna = tab == .pseudo && backend == .kuna
         let session = engine, site = address
         let variable = self.variable, stack = stackName, register = operand, target = targetFunction
         let called = selectedCall != nil
-        let field = selectedKunaField
+        let field = selectedTypeField
         let kunaTargets = kuna ? code?.kunaTargets : nil
         if kuna && field == nil {
-            if member != nil {
-                error = "Select a struct member in the current pseudocode."
-                return
-            }
             if called && target == nil {
                 error = "Kuna could not resolve the selected function."
                 return
@@ -123,7 +132,7 @@ extension LinuxWorkspace {
                 if let field {
                     let type = try await session.memberType(for: field)
                     let list = try await session.types()
-                    guard !Task.isCancelled, session === engine, address == site, selectedKunaField == field else { return }
+                    guard !Task.isCancelled, session === engine, address == site, selectedTypeField == field else { return }
                     updateTypes(list)
                     prompt(.fieldType(field), type)
                     return
@@ -193,9 +202,9 @@ extension LinuxWorkspace {
                         ?? refs.first { $0.address == address } ?? refs.first
                     code = update.code
                     select(PseudocodeSelection(variable: selected?.name, reference: selected), at: address)
-                } else if case .field(let key) = edit, tab == .pseudo, member == key {
+                } else if case .field(let key) = edit {
                     refreshMember(key, as: value)
-                } else if case .fieldType(let key) = edit, tab == .pseudo, member == key {
+                } else if case .fieldType(let key) = edit {
                     refreshMember(key)
                 } else if case .prototype(let target) = edit, tab == .pseudo, decompiler == .kuna,
                           selectedCall?.address == target.address {
@@ -249,10 +258,14 @@ extension LinuxWorkspace {
                 info?.functions[i].signature = signature
             }
         case .field(let key), .fieldType(let key):
+            if tab == .disassembly, selectedTypeField != key {
+                throw TypeIssue("Select the member again in ADI View.")
+            }
             let edits = database?.typeEdits ?? TypeEdits()
             let updated: TypeEdits
             if case .fieldType = edit {
-                updated = try await engine.setMemberType(value, for: key, edits: edits, in: start).edits
+                let validateKuna = decompiler == .kuna && info?.decompilers.contains(.kuna) == true
+                updated = try await engine.setMemberType(value, for: key, edits: edits, in: validateKuna ? start : nil).edits
             } else {
                 updated = try await engine.renameMember(key, to: value, edits: edits).edits
             }

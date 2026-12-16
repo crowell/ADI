@@ -2,6 +2,13 @@ import AppKit
 
 /// Maps generated lines (function headers, labels and instructions) back to the address under the cursor.
 struct CodeListing {
+    static func typeMenuTitle(for operand: AssemblyToken?, arm: Bool, isStack: (String) -> Bool) -> String? {
+        guard let operand, operand.target == nil else { return "Set type…" }
+        if let member = operand.member { return "Set type for \(member.qualifiedName)…" }
+        guard (arm && RegisterSelection.supports(operand.text)) || isStack(operand.text) else { return nil }
+        return "Set struct type for \(operand.text)…"
+    }
+
     struct Edge {
         let source: Int
         let target: Int

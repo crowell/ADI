@@ -802,6 +802,79 @@ final class EngineTests: XCTestCase {
     }
 
     @MainActor
+    func testAssemblyFieldEditsRefreshSplitPseudocodeAndSurviveReopen() async throws {
+        let preference = DecompilerBackend.preferred
+        let model = Workspace()
+        defer {
+            model.closeFile()
+            DecompilerBackend.preferred = preference
+        }
+        let (edit, read, reset, unrelated) = try await prepareMemberFixture(model)
+        try XCTSkipUnless(model.info?.arch == "arm64", "Uses ARM64 pointer displacements.")
+        let original = MemberKey(owner: "WordStats", name: "digitCount")
+        let renamed = MemberKey(owner: original.owner, name: "digitTotal")
+        let other = MemberKey(owner: "Other", name: original.name)
+        model.dock.place(.view(.pseudo), at: .right)
+        model.setGraphMode(true)
+        for _ in 0..<500 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+        let site = try XCTUnwrap(model.blocks.flatMap(\.instructions).first { $0.pointerMember == original })
+        XCTAssertNotEqual(site.address, edit.address)
+        var style = CodeStyle(fontSize: 12, dark: false)
+        style.arm = true
+        let row = style.instruction(site, mnemonicWidth: 16)
+        let range = (row.string as NSString).range(of: original.qualifiedName)
+        guard range.location != NSNotFound else { return XCTFail(row.string) }
+        let hit = try XCTUnwrap(row.graphOperand(at: (CGFloat(NSMaxRange(range)) - 0.5) * style.characterWidth))
+        model.selectOperand(at: site.address, token: hit)
+        XCTAssertTrue(model.canRename)
+        model.perform(.rename)
+        XCTAssertEqual(model.dialog, .renameMember(original))
+        try await model.edit(XCTUnwrap(model.dialog), text: renamed.name)
+        model.dialog = nil
+        XCTAssertEqual(model.selectedOperand?.member, renamed)
+        XCTAssertNotNil(model.pseudoMembers[renamed], model.pseudocode)
+        XCTAssertNil(model.pseudoMembers[original])
+
+        // Force the validation path to use the function entry, even when the
+        // selected load or store is in the middle of the function.
+        if model.info?.decompilers.contains(.kuna) == true {
+            model.selectDecompiler(.kuna)
+            for _ in 0..<500 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        XCTAssertTrue(model.canSetType)
+        model.performAssemblyAction(.setType, at: site.address)
+        XCTAssertEqual(model.dialog, .setMemberType(renamed))
+        XCTAssertEqual(model.dialogAddress, edit.address)
+        XCTAssertNil(model.structDialog)
+        XCTAssertNil(model.typeDialog)
+        try await model.edit(XCTUnwrap(model.dialog), text: "int")
+        model.dialog = nil
+        XCTAssertEqual(model.selectedOperand?.member, renamed)
+        XCTAssertEqual(model.address, site.address)
+        XCTAssertNotNil(model.pseudoMembers[renamed], model.pseudocode)
+        XCTAssertNil(model.pseudoMembers[original])
+        model.perform(.xrefs)
+        XCTAssertEqual(model.dialog, .memberReferences(renamed))
+        let saved = try Database.read(XCTUnwrap(model.databaseURL))
+        let fresh = R2Engine()
+        defer { fresh.close() }
+        let reopened = try await fresh.open(XCTUnwrap(model.binary), restoring: saved)
+        XCTAssertEqual(reopened.warnings, [])
+        let fieldType = try await fresh.memberType(for: renamed)
+        let otherType = try await fresh.memberType(for: other)
+        XCTAssertEqual(fieldType, "int")
+        XCTAssertEqual(otherType, "unsigned int")
+        for backend in reopened.info.decompilers {
+            for function in [edit, read, reset, unrelated] {
+                let code = try await fresh.decompile(at: function.address, using: backend)
+                let key = function.address == unrelated.address ? other : renamed
+                XCTAssertNotNil(code.memberReferences[key], code.code)
+                XCTAssertNil(code.memberReferences[original])
+            }
+        }
+    }
+
+    @MainActor
     func testMemberSearchAcrossUnvisitedFunctionsAndAfterTypeEdit() async throws {
         let model = Workspace()
         defer { model.closeFile() }

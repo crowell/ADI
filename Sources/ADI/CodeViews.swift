@@ -676,14 +676,11 @@ private final class CodeTextView: NSTextView {
                 add("Rename…", "n", .rename)
             }
         }
-        if listing != nil {
-            if let operand, operand.target == nil, operand.member == nil, case let .assembly(lines, _, _, _, arm) = source,
-               (arm && RegisterSelection.supports(operand.text)) ||
-                lines.first(where: { $0.address == address })?.stackVariableNames.contains(operand.text) == true {
-                add("Set struct type for \(operand.text)…", "y", .setType)
-            } else if operand?.target != nil || operand == nil {
-                add("Set type…", "y", .setType)
+        if case let .assembly(lines, _, _, _, arm) = source {
+            let title = CodeListing.typeMenuTitle(for: operand, arm: arm) { name in
+                lines.first(where: { $0.address == address })?.stackVariableNames.contains(name) == true
             }
+            if let title { add(title, "y", .setType) }
         }
         add("Edit comment…", ";", .comment)
         menu.addItem(.separator())

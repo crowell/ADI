@@ -159,6 +159,81 @@ final class LinuxEngineSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testAssemblyFieldEditsRefreshSplitPseudocodeAndPersist() async throws {
+        let binary = try compileWordCount(debugInfo: false)
+        let document = binary.appendingPathExtension("adi")
+        var database = try Database(binary: binary)
+        database.typeEdits = TypeEdits(declarations: ["struct WordStats { int words; int letters; int digitCount; };"])
+        try database.save(to: document)
+        let previous = DecompilerBackend.preferred
+        let model = LinuxWorkspace()
+        defer {
+            model.close()
+            DecompilerBackend.preferred = previous
+        }
+        model.open(document)
+        try await waitForDesktop(model)
+        let info = try XCTUnwrap(model.info)
+        try XCTSkipUnless(info.isARM && info.bits == 64, "Register pointer fields require ARM64.")
+        let function = try XCTUnwrap(info.functions.first { $0.displayName == "count_char" })
+        model.selectDecompiler(.r2ghidra)
+        model.select(function.address)
+        model.prompt(.prototype(function), "void count_char(WordStats *stats, int c);")
+        model.submit()
+        try await waitForDesktop(model)
+        model.place(.view(.pseudo), at: .site(.right))
+        try await waitForDesktop(model)
+
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        let lines = model.blocks.flatMap(\.instructions)
+        let line = try XCTUnwrap(lines.first { $0.pointerMember == key }, lines.map(\.opcode).joined(separator: "\n"))
+        let field = try XCTUnwrap(AssemblyOperands(line, arm: true).parts.first { $0.token.member == key })
+        model.select(line.address, field.token, in: .disassembly)
+        model.rename()
+        guard case .field(let selected) = model.edit else { return XCTFail("Missing assembly member editor") }
+        XCTAssertEqual(selected, key)
+        let renamed = MemberKey(owner: key.owner, name: "numberOfDigits")
+        model.text = renamed.name
+        model.submit()
+        try await waitForDesktop(model)
+        XCTAssertEqual(model.selectedTypeField, renamed)
+        XCTAssertEqual(model.selectedLine?.pointerMember, renamed)
+        XCTAssertEqual(model.location, Location(address: line.address, tab: .disassembly))
+        XCTAssertNil(model.code?.memberReferences[key])
+        XCTAssertNotNil(model.code?.memberReferences[renamed], model.code?.code ?? "")
+
+        // Use Y immediately after N, while the selection is still in the graph.
+        model.setType()
+        await model.searchTask?.value
+        guard case .fieldType(let typed) = model.edit else { return XCTFail("Missing assembly member type editor") }
+        XCTAssertEqual(typed, renamed)
+        XCTAssertEqual(model.text, "int")
+        let index = model.memberIndex
+        model.text = "uint32_t"
+        model.submit()
+        try await waitForDesktop(model)
+        XCTAssertFalse(index === model.memberIndex)
+        XCTAssertEqual(model.selectedTypeField, renamed)
+        XCTAssertTrue(model.types.contains { $0.name == key.owner && $0.declaration.contains("uint32_t numberOfDigits") })
+        XCTAssertNotNil(model.code?.memberReferences[renamed])
+
+        model.open(document)
+        try await waitForDesktop(model)
+        model.graph = false
+        model.navigate(line.address)
+        try await waitForDesktop(model)
+        let restored = try XCTUnwrap(model.selectedLine)
+        XCTAssertEqual(restored.pointerMember, renamed)
+        let part = try XCTUnwrap(AssemblyOperands(restored, arm: true).parts.first { $0.token.member == renamed })
+        model.select(line.address, part.token, in: .disassembly)
+        model.setType()
+        await model.searchTask?.value
+        XCTAssertEqual(model.text, "uint32_t")
+        XCTAssertEqual(model.selectedTypeField, renamed)
+        XCTAssertNotNil(model.code?.memberReferences[renamed])
+    }
+
+    @MainActor
     func testKunaCallPrototypeStaysAtCallerAndPersists() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["ADI_KUNA"] != nil, "Set ADI_KUNA for the Kuna desktop test.")
         let binary = try compileWordCount(debugInfo: false)

@@ -47,6 +47,51 @@ final class LinuxDisassemblyTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testMemberEditsRequireTheSelectedFieldInGraphAndListing() async throws {
+        let model = LinuxWorkspace()
+        defer { model.close() }
+        let function = FunctionInfo(address: load.address, name: "count", size: 8, signature: "")
+        model.info = BinaryInfo(format: "ELF", arch: "arm", bits: 64, entry: load.address,
+                                functions: [function], sections: [], imports: [], exports: [],
+                                symbols: [], decompilers: [.r2ghidra])
+        let key = try XCTUnwrap(load.pointerMember)
+        let stack = Instruction(address: load.address + 4, bytes: "e82b40b9", opcode: "ldr w8, [stats.digits]",
+                                type: "load", comment: "", stackVariableNames: ["stats", "digits"],
+                                stackMember: StackMember(variable: "stats", key: key))
+        for graph in [true, false] {
+            model.graph = graph
+            model.instructions = graph ? [] : [load, stack]
+            model.blocks = graph ? [BasicBlock(address: load.address, instructions: [load, stack])] : []
+            let page = AssemblyDocument(.init(blocks: model.blocks, lines: model.instructions,
+                function: function, graph: graph, arm: true, folded: []))
+            let view = AssemblyViewport(page: page, size: screen, zoom: 1)
+            for row in [load, stack] {
+                let hit = try XCTUnwrap(hits(in: view, at: row.address).first { $0.token?.member == key })
+                model.select(hit.address, hit.token, in: .disassembly)
+                XCTAssertEqual(model.selectedTypeField, key)
+                model.rename()
+                guard case .field(let field) = model.edit else { return XCTFail("Expected a field rename") }
+                XCTAssertEqual(field, key)
+                XCTAssertEqual(model.text, key.name)
+                model.dismiss()
+            }
+            let base = try XCTUnwrap(hits(in: view, at: stack.address).first { $0.token?.text == "stats" })
+            model.select(base.address, base.token, in: .disassembly)
+            XCTAssertNil(model.selectedTypeField)
+            model.rename()
+            guard case .stack("stats") = model.edit else { return XCTFail("Expected a stack rename") }
+            model.dismiss()
+
+            let stale = MemberKey(owner: "Other", name: key.name)
+            model.select(stack.address, AssemblyToken(text: key.name, member: stale), in: .disassembly)
+            model.rename()
+            model.setType()
+            XCTAssertNil(model.edit)
+            XCTAssertNil(model.searchTask, "A stale field must not redirect Y to a same-named stack slot")
+        }
+    }
+
     func testFoldedNodeKeepsHeaderAndRouteButHidesInstructions() throws {
         let page = document(graph: true, folded: [string.address])
         let view = AssemblyViewport(page: page, size: screen, zoom: 1.25)

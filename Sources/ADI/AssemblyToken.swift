@@ -14,6 +14,15 @@ struct AssemblyToken: Hashable, Sendable {
     }
 }
 
+extension Instruction {
+    /// A member selection survives a refresh only if the same typed operand is
+    /// still on this instruction. A matching spelling alone is insufficient.
+    func hasMemberOperand(_ operand: AssemblyToken) -> Bool {
+        guard let member = assemblyMember else { return false }
+        return operand == AssemblyToken(text: member.name, member: member)
+    }
+}
+
 extension NSAttributedString.Key {
     static let assemblyToken = Self("ADI.assemblyToken")
 }

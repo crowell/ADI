@@ -426,18 +426,14 @@ final class GraphCanvas: NSView {
                     ? token.text : nil
             }
             let rename = (operand?.member?.qualifiedName ?? stack).map { "Rename \($0)…    N" } ?? "Rename…    N"
-            let register = operand.flatMap { token in
-                model.arm && token.target == nil && token.member == nil && RegisterSelection.supports(token.text)
-                    ? token.text : nil
-            }
-            let setType = (stack ?? register).map { "Set struct type for \($0)…    Y" } ?? "Set type…    Y"
-            let actions: [(String, ListingAction)] = [
+            let setType = CodeListing.typeMenuTitle(for: operand, arm: model.arm) { $0 == stack }
+            let actions: [(String?, ListingAction)] = [
                 ("Jump to address…    G", .jump), ("Toggle breakpoint    F2", .breakpoint),
-                (rename, .rename), (setType, .setType), ("Comment…    ;", .comment),
+                (rename, .rename), (setType.map { $0 + "    Y" }, .setType), ("Comment…    ;", .comment),
                 (references, .xrefs), ("Decompile    F5", .decompile), ("Copy address", .copyAddress)
             ]
             for (title, action) in actions {
-                if action == .setType, operand != nil, operand?.target == nil, stack == nil, register == nil { continue }
+                guard let title else { continue }
                 add(title, to: menu) { model.action(action, address) }
             }
             menu.addItem(.separator())

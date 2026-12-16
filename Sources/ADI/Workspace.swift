@@ -590,6 +590,8 @@ final class Workspace {
         variableReferences = []
         await refreshStack()
         guard session === engine else { return }
+        // A new layout can turn this field access back into a raw offset.
+        if selectedOperand?.member != nil, selectedAssemblyMember == nil { selectedOperand = nil }
         // Keep the Local Types table mounted and retain its exact row, even
         // when the decompiler shows a typedef instead of the backing tag.
         cancelRender(.types)
