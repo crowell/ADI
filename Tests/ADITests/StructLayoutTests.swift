@@ -6,6 +6,22 @@ final class StructLayoutTests: XCTestCase {
         .from(try LocalDeclaration(source))
     }
 
+    func testIntegerFieldsUseBackendRecognizedSpellings() throws {
+        let record = try LocalDeclaration("""
+            struct Record {
+                unsigned counts[3]; signed delta; const signed int limit;
+                unsigned char flag; signed char code; unsigned long long mask;
+            };
+            """)
+        let fields = TypeDraft.Form.from(record)
+        XCTAssertEqual(fields.rows.map(\.type), ["unsigned int", "int", "const int",
+                                                 "unsigned char", "signed char", "unsigned long long"])
+        let layout = StructLayout(fields)
+        XCTAssertEqual(fields.rows.map { layout.fields[$0.id]?.size }, [12, 4, 4, 1, 1, 8])
+        XCTAssertEqual(try LocalDeclaration("typedef const unsigned Count;").source, "typedef const unsigned int Count;")
+        XCTAssertEqual(try LocalDeclaration(record.source).command, record.command)
+    }
+
     func testArrayAlignmentAndTrailingPadding() throws {
         let record = try form("struct Record { char tag; uint16_t data[3]; const char *name; uint8_t flag; };")
         let layout = StructLayout(record)

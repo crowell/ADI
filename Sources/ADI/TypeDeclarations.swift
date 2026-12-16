@@ -112,6 +112,17 @@ struct LocalDeclaration: Sendable {
     let members: [String]
     let dependencies: Set<String>
 
+    // radare2 6.2.6 reports one-byte fields for these C integer spellings.
+    // Use equivalent names its type database recognizes, including in arrays.
+    private static func storageType(_ type: String) -> String {
+        switch type {
+        case "unsigned", "const unsigned": return type + " int"
+        case "signed", "signed int": return "int"
+        case "const signed", "const signed int": return "const int"
+        default: return type
+        }
+    }
+
     init(_ input: String) throws {
         let text = try CType.clean(input)
         let id = CType.identifier
@@ -166,7 +177,7 @@ struct LocalDeclaration: Sendable {
                        pair.type.split(separator: " ").last.map(String.init) == name {
                         throw TypeIssue("A self-referencing field must be a pointer.")
                     }
-                    definitions.append("\(pair.type) \(member)\(extent);")
+                    definitions.append("\(Self.storageType(pair.type)) \(member)\(extent);")
                 }
                 guard !names.contains(member) else { throw TypeIssue("Duplicate member “\(member)”.") }
                 names.append(member)
@@ -180,7 +191,7 @@ struct LocalDeclaration: Sendable {
             name = pair.name
             kind = "typedef"
             members = []
-            source = "typedef \(pair.type) \(pair.name);"
+            source = "typedef \(Self.storageType(pair.type)) \(pair.name);"
         } else {
             throw TypeIssue("Enter one struct, union, enum, or typedef declaration.")
         }
