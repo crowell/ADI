@@ -22,7 +22,7 @@ enum AboutADI {
         paragraph.alignment = .center
         paragraph.lineSpacing = 3
         let credits = NSAttributedString(
-            string: "Binary analysis for macOS\nradare2  ·  r2ghidra  ·  LLDB",
+            string: "Binary analysis for macOS\nradare2  ·  r2ghidra  ·  Kuna  ·  LLDB",
             attributes: [.paragraphStyle: paragraph, .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
                          .foregroundColor: NSColor.secondaryLabelColor]
         )

@@ -82,7 +82,7 @@ struct AppMenus: Commands {
                 Button("Rename…") { model.perform(.rename) }.disabled(!model.canRename)
                 Button("Set Type…") { model.perform(.setType) }.disabled(!model.canSetType)
                 Button("Set Struct Type…") { model.showStructTypes(variable: model.selectedVariable) }
-                    .disabled(model.tab != .pseudo || model.function == nil)
+                    .disabled(model.tab != .pseudo || model.function == nil || !model.canEditPseudocode)
                 Button("Add Type…") { model.addLocalType() }.keyboardShortcut("i", modifiers: .control)
                 Button("Parse Declarations…") { model.presentTypeDialog(.parse, source: "") }
                 Button("Enter Comment…") { model.perform(.comment) }
@@ -136,6 +136,8 @@ struct AppMenus: Commands {
         }
         DebugMenu(model: model)
         CommandMenu("Options") {
+            Menu("Decompiler") { DecompilerChoices(model: model) }.disabled(!model.active)
+            Divider()
             Toggle("Show Navigation Legend", isOn: $model.showLegend)
             Toggle("Show Instruction Bytes", isOn: $model.showBytes)
             Toggle("Combine ARM64 ADRP + ADD into ADRL", isOn: $model.combineAddresses)

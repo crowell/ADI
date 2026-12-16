@@ -37,18 +37,20 @@ private struct EngineError: LocalizedError {
 /// while the lock also allows close() to stop a long-running analysis immediately.
 final class R2Engine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ADI.radare2", qos: .userInitiated)
-    private enum State { case idle, running(Session), closed }
+    private enum State { case idle, running(Session, KunaJob? = nil), closed }
     private let state = Locked(State.idle)
 
     deinit { close() }
 
     func close() {
-        let session: Session? = state.withLock { state in
+        let previous = state.withLock { state in
             defer { state = .closed }
-            if case .running(let current) = state { return current }
-            return nil
+            return state
         }
-        session?.stop()
+        if case .running(let session, let job) = previous {
+            job?.cancel()
+            session.stop()
+        }
     }
 
     private func perform<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
@@ -71,11 +73,18 @@ final class R2Engine: @unchecked Sendable {
         }
     }
 
-    private func withSession<T: Sendable>(_ work: @escaping @Sendable (Session) throws -> T) async throws -> T {
+    private func withSession<T: Sendable>(job: KunaJob? = nil,
+                                          _ work: @escaping @Sendable (Session) throws -> T) async throws -> T {
         try await perform { [state] in
             let session = try state.withLock { state in
-                guard case .running(let session) = state else { throw CancellationError() }
+                guard case .running(let session, _) = state else { throw CancellationError() }
+                if let job { state = .running(session, job) }
                 return session
+            }
+            defer {
+                if job != nil {
+                    state.withLock { if case .running = $0 { $0 = .running(session) } }
+                }
             }
             return try work(session)
         }
@@ -126,8 +135,88 @@ final class R2Engine: @unchecked Sendable {
         }
     }
 
-    func decompile(at address: UInt64) async throws -> DecompiledFunction {
-        try await withSession { try $0.decompile(at: address) }
+    func decompile(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) async throws -> DecompiledFunction {
+        switch backend {
+        case .r2ghidra:
+            return try await withSession { try $0.decompile(at: address) }
+        case .kuna:
+            return try await withKuna(at: address) { session, job, inferred in
+                let edits = session.kunaEdits[address] ?? []
+                do { return try session.renderKuna(job, inferred, at: address, edits: edits) }
+                catch is CancellationError { throw CancellationError() }
+                catch {
+                    // If a different version of Kuna cannot replay a saved
+                    // assignment, keep the original output usable for reset.
+                    var result = inferred
+                    result.unresolvedTypes = Set(edits.map(\.original))
+                    result.hasMemberMetadata = false
+                    for i in result.kunaTargets.indices {
+                        result.kunaTargets[i].hasOverride = edits.contains {
+                            $0.identity == result.kunaTargets[i].kuna && $0.type != nil
+                        }
+                    }
+                    return result
+                }
+            }
+        }
+    }
+
+    private func withKuna<T: Sendable>(at address: UInt64,
+        _ work: @escaping @Sendable (Session, KunaJob, DecompiledFunction) throws -> T) async throws -> T {
+        let job = KunaJob()
+        return try await withTaskCancellationHandler {
+            try await withSession(job: job) { session in
+                guard let executable = session.kuna else { throw EngineError(DecompilerBackend.kuna.unavailableMessage) }
+                let inferred = try job.run(executable: executable, binary: session.binary, address: address,
+                                           names: session.renamedFunctions, declarations: session.localTypes)
+                return try work(session, job, inferred)
+            }
+        } onCancel: { job.cancel() }
+    }
+
+    func kunaTargets(at address: UInt64) async throws -> [TypeTarget] {
+        try await decompile(at: address, using: .kuna).kunaTargets
+    }
+
+    func renameKunaVariable(at address: UInt64, from old: String, to proposed: String) async throws -> KunaUpdate {
+        try await withKuna(at: address) { session, job, inferred in
+            let existing = session.kunaEdits[address] ?? []
+            let current = try session.renderKuna(job, inferred, at: address, edits: existing)
+            guard let target = current.kunaTargets.first(where: { $0.name == old }) else {
+                throw TypeIssue("Select a uniquely declared Kuna variable or argument.")
+            }
+            return try session.editKuna(job, inferred, at: address, on: target) { edit in
+                let name = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !session.localTypes.contains(where: { $0.name == name }) else {
+                    throw TypeIssue("A local type already uses this name.")
+                }
+                edit.name = name.isEmpty || name == target.sourceName ? nil : name
+            }
+        }
+    }
+
+    func setKunaType(_ type: String?, on target: TypeTarget, at address: UInt64) async throws -> KunaUpdate {
+        try await withKuna(at: address) { session, job, inferred in
+            try session.editKuna(job, inferred, at: address, on: target) { edit in
+                edit.type = try type.map(KunaEdit.normalizedType)
+            }
+        }
+    }
+
+    func restoreKunaEdits(_ saved: [UInt64: [KunaEdit]], in info: BinaryInfo) async throws -> [String] {
+        try await withSession { session in
+            var warnings = [String]()
+            for (address, edits) in saved where info.function(at: address)?.address == address {
+                do {
+                    for edit in edits { try edit.validate() }
+                    guard Set(edits.map(\.identity)).count == edits.count else {
+                        throw TypeIssue("Duplicate Kuna locations.")
+                    }
+                    session.kunaEdits[address] = edits
+                } catch { warnings.append("Kuna edits at \(address.r2Address): \(error.localizedDescription)") }
+            }
+            return warnings
+        }
     }
 
     func frameTypeTarget(at address: UInt64, named name: String) async throws -> TypeTarget {
@@ -192,10 +281,9 @@ final class R2Engine: @unchecked Sendable {
         return warnings
     }
 
-    func members(in function: FunctionInfo) async throws -> FunctionMembers {
-        try await withSession { session in
-            try FunctionMembers(session.decompile(at: function.address), in: function)
-        }
+    func members(in function: FunctionInfo, using backend: DecompilerBackend = .r2ghidra) async throws -> FunctionMembers {
+        let code = try await decompile(at: function.address, using: backend)
+        return FunctionMembers(code, in: function)
     }
 
     func memberOwners(for name: String) async throws -> Set<String> {
@@ -649,12 +737,16 @@ final class R2Engine: @unchecked Sendable {
 }
 
 private final class Session: @unchecked Sendable {
+    let binary: URL
+    let kuna: URL?
+    var kunaEdits = [UInt64: [KunaEdit]]()
+    private(set) var renamedFunctions = [UInt64: String]()
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
     private var sections = [SectionInfo]()
     private var isARM64 = false
-    private var hasDecompiler = false
+    private var hasR2Ghidra = false
     var names = [UInt64: String]()
     private(set) var stringLabels = StringLabels([])
     private var stringTable = [SymbolRow]()
@@ -711,6 +803,7 @@ private final class Session: @unchecked Sendable {
 
     func recordFunctionName(_ name: String, at address: UInt64) {
         let display = FunctionInfo.displayName(for: name)
+        renamedFunctions[address] = display
         names[address] = display
         stringLabels.reserve(display)
     }
@@ -727,6 +820,8 @@ private final class Session: @unchecked Sendable {
 
     init(url: URL) throws {
         let environment = ProcessInfo.processInfo.environment
+        binary = url.absoluteURL
+        kuna = KunaJob.locate(in: environment)
         process.executableURL = try RadareExecutable.locate(in: environment)
         #if os(macOS)
         if let plugins = Bundle.main.builtInPlugInsURL,
@@ -912,7 +1007,7 @@ private extension Session {
         let types = frame.originalTypes.merging(frame.overrides) { _, edit in edit }
         let stackTypes = Set(types.values)
         var spellings = stackTypes
-        let allowPointers = isARM64 && hasDecompiler && function.fitsGraph
+        let allowPointers = isARM64 && hasR2Ghidra && function.fitsGraph
         if allowPointers {
             // afs updates the prototype but afvj can retain the original
             // argument types and names. Prefer the edited declaration.
@@ -1045,7 +1140,7 @@ private extension Session {
     }
 
     func registerTypeTarget(at start: UInt64, selection: RegisterSelection) throws -> TypeTarget {
-        guard hasDecompiler else { throw TypeIssue("Install r2ghidra to set a register’s type.") }
+        guard hasR2Ghidra else { throw TypeIssue("Install r2ghidra to set a register’s type.") }
         guard isARM64, RegisterSelection.supports(selection.name),
               let owner = try function(at: selection.address), owner.address == start, owner.fitsGraph else {
             throw TypeIssue("Select an ARM64 register in the current function.")
@@ -1138,6 +1233,70 @@ private extension Session {
         }
         try CType.name(local.name)
         temporaryTypes[edit.function, default: [:]][edit.binding] = edit
+    }
+
+    func editKuna(_ job: KunaJob, _ inferred: DecompiledFunction, at address: UInt64, on target: TypeTarget,
+                  change: (inout KunaEdit) throws -> Void) throws -> KunaUpdate {
+        guard let id = target.kuna else {
+            throw TypeIssue("The Kuna variable has changed. Select it again in pseudocode.")
+        }
+        var edits = kunaEdits[address] ?? []
+        var edit = edits.first { $0.identity == id } ?? KunaEdit(identity: id, original: target.sourceName)
+        try change(&edit)
+        edits.removeAll { $0.identity == id }
+        if edit.type != nil || edit.name != nil { edits.append(edit) }
+        let result = try renderKuna(job, inferred, at: address, edits: edits)
+        guard let updated = result.kunaTarget(id) else { throw TypeIssue("Kuna could not identify the edited variable.") }
+        kunaEdits[address] = edits.isEmpty ? nil : edits
+        return KunaUpdate(name: updated.name, edits: edits, code: result)
+    }
+
+    func renderKuna(_ job: KunaJob, _ inferred: DecompiledFunction, at address: UInt64,
+                    edits: [KunaEdit]) throws -> DecompiledFunction {
+        try inferred.renderingKunaEdits(edits) { directives, dependencies, targets in
+            guard let kuna else { throw EngineError(DecompilerBackend.kuna.unavailableMessage) }
+            let declarations = try kunaDeclarations(for: dependencies)
+            let definitions = declarations.map { "typedef " + $0.source.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            return try job.run(executable: kuna, binary: binary, address: address, names: renamedFunctions,
+                               declarations: declarations, assertions: definitions + directives, inferredTargets: targets)
+        }
+    }
+
+    /// Send only the transitive dependencies of this function's assignments.
+    /// Imported definitions go through the same grammar as user-defined types.
+    private func kunaDeclarations(for names: Set<String>) throws -> [LocalDeclaration] {
+        let local = Dictionary(uniqueKeysWithValues: localTypes.map { ($0.name, $0) })
+        var result = [LocalDeclaration]()
+        var seen = Set<String>()
+        func include(_ name: String, depth: Int) throws {
+            guard seen.insert(name).inserted else { return }
+            guard depth < 64 else { throw TypeIssue("The layout of \(name) is too deeply nested.") }
+            try CType.name(name)
+            let declaration: LocalDeclaration
+            if let defined = local[name] {
+                declaration = defined
+            } else {
+                let kind = try text("tk \(name)")
+                if kind == "type" {
+                    // Kuna does not include stdint.h in its C parser.
+                    let widths = [8: "char", 16: "short", 32: "int", 64: "long long"]
+                    guard let scalar = widths.first(where: { ["int\($0.key)_t", "uint\($0.key)_t"].contains(name) }) else {
+                        return
+                    }
+                    let prefix = name.hasPrefix("u") ? "unsigned " : ""
+                    declaration = try LocalDeclaration("typedef \(prefix)\(scalar.value) \(name);")
+                } else {
+                    let commands = ["struct": "tsc", "union": "tuc", "enum": "tec", "typedef": "ttc"]
+                    guard let command = commands[kind] else { throw TypeIssue("Define \(name) in Local Types first.") }
+                    declaration = try LocalDeclaration(text("\(command) \(name)"))
+                    guard declaration.name == name else { throw TypeIssue("Could not resolve the definition of \(name).") }
+                }
+            }
+            for dependency in declaration.dependencies.sorted() { try include(dependency, depth: depth + 1) }
+            result.append(declaration)
+        }
+        for name in names.sorted() { try include(name, depth: 0) }
+        return result
     }
 
     func annotatedCode(_ result: Row, at address: UInt64) -> DecompiledFunction {
@@ -1336,6 +1495,11 @@ private extension Session {
             throw TypeIssue("“\(name)” is already defined. Choose another name.")
         }
         let removed = current.subtracting(next)
+        if !removed.isEmpty {
+            for (address, edits) in kunaEdits where edits.contains(where: { !$0.dependencies.isDisjoint(with: removed) }) {
+                throw TypeIssue("A Kuna variable at \(address.r2Address) still uses this type.")
+            }
+        }
         for (address, slots) in frameTypes {
             for edit in slots.values where removed.contains(try edit.assignment().base) {
                 throw TypeIssue("The stack variable \(edit.name) at \(address.r2Address) still uses this type.")
@@ -1432,14 +1596,18 @@ private extension Session {
         let entry = try rows("iej").first?.value("vaddr")
         let start = main?.address ?? entry ?? functions.first?.address ?? sections.first?.address ?? 0
         isARM64 = arch == "arm64" || arch == "aarch64"
-        hasDecompiler = try text("pdg?").contains("Ghidra")
+        hasR2Ghidra = try text("pdg?").contains("Ghidra")
+        var decompilers = Set<DecompilerBackend>()
+        if hasR2Ghidra { decompilers.insert(.r2ghidra) }
+        if kuna != nil { decompilers.insert(.kuna) }
         let symbols = try self.symbols("isj")
         for symbol in symbols where !symbol.name.isEmpty { names[symbol.address] = symbol.name }
         for function in functions { names[function.address] = function.displayName }
         return try BinaryInfo(format: format, arch: arch.isEmpty ? "unknown" : arch, bits: bits,
                               entry: start, functions: functions, sections: sections, imports: imports(),
                               exports: self.symbols("iEj"), symbols: symbols,
-                              hasDecompiler: hasDecompiler, mappings: mappings, imageBase: bin.value("baddr"))
+                              decompilers: decompilers,
+                              mappings: mappings, imageBase: bin.value("baddr"))
     }
 
     func symbols(_ command: String) throws -> [SymbolRow] {

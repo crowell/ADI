@@ -8,7 +8,7 @@ final class WorkspaceTests: XCTestCase {
                                FunctionInfo(address: 0x1010, name: "sym._add", size: 16, signature: "int sym._add ();")],
                    sections: [SectionInfo(address: 0x1000, name: ".text", size: 32, permissions: "r-x"),
                               SectionInfo(address: 0x8000, name: ".data", size: 32, permissions: "rw-")],
-                   imports: [], exports: [], symbols: [], hasDecompiler: true)
+                   imports: [], exports: [], symbols: [], decompilers: [.r2ghidra])
     }
 
     func testNavigationScaleSkipsGaps() {
@@ -50,6 +50,307 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertNil(history.move(from: c, forward: true))
         XCTAssertEqual(history.move(from: c, forward: false), a)
     }
+
+    @MainActor
+    func testChangingDecompilerInvalidatesOnlyPseudocode() async {
+        let original = DecompilerBackend.preferred
+        let model = Workspace()
+        defer {
+            model.closeFile()
+            DecompilerBackend.preferred = original
+        }
+        var loaded = info
+        loaded.decompilers.insert(.kuna)
+        model.info = loaded
+        model.tabs = [.pseudo]
+        model.tab = .pseudo
+        model.address = 0x1004
+        let previous = Location(address: 0x1010, tab: .disassembly)
+        model.history.visit(from: previous, to: model.location)
+        let old = VariableReference(name: "arg1", line: 1, column: 3, address: model.address, access: .read)
+        model.pseudocode = "old(arg1)"
+        model.lineAddresses = [1: model.address]
+        model.pseudoVariables = [old.name]
+        model.pseudoReferences = [old.name: [old]]
+        model.selectedReference = old
+        model.selectedVariable = old.name
+        model.variableJump = VariableJump(reference: old)
+        model.viewErrors = [.pseudo: "stale", .hex: "keep"]
+
+        model.selectDecompiler(.kuna)
+        XCTAssertEqual(DecompilerBackend.selected(for: loaded), .kuna)
+        XCTAssertEqual(model.location, Location(address: 0x1004, tab: .pseudo))
+        XCTAssertEqual(model.history.previous, [previous])
+        XCTAssertEqual(model.loadingViews, [.pseudo])
+        XCTAssertEqual(model.viewErrors, [.hex: "keep"])
+        XCTAssertTrue(model.pseudocode.isEmpty)
+        XCTAssertTrue(model.lineAddresses.isEmpty)
+        XCTAssertTrue(model.pseudoVariables.isEmpty)
+        XCTAssertTrue(model.pseudoReferences.isEmpty)
+        XCTAssertNil(model.selectedReference)
+        XCTAssertNil(model.selectedVariable)
+        XCTAssertNil(model.variableJump)
+
+        model.selectDecompiler(.r2ghidra)
+        XCTAssertEqual(model.decompiler, .r2ghidra)
+        XCTAssertEqual(DecompilerBackend.selected(for: loaded), .r2ghidra)
+        XCTAssertEqual(model.loadingViews, [.pseudo])
+    }
+
+    @MainActor
+    func testUnavailableDecompilerAndKunaActions() async {
+        let original = DecompilerBackend.preferred
+        let model = Workspace()
+        defer {
+            model.closeFile()
+            DecompilerBackend.preferred = original
+        }
+        model.info = info
+        model.address = 0x1000
+        model.selectDecompiler(.kuna)
+        XCTAssertEqual(model.failure, DecompilerBackend.kuna.unavailableMessage)
+        XCTAssertEqual(DecompilerBackend.preferred, original)
+        XCTAssertEqual(model.decompiler, .r2ghidra)
+
+        model.failure = nil
+        model.info?.decompilers.insert(.kuna)
+        model.selectDecompiler(.kuna)
+        XCTAssertTrue(model.loadingViews.isEmpty)
+        XCTAssertTrue(model.canRename)
+        XCTAssertTrue(model.canSetType)
+        model.tab = .pseudo
+        XCTAssertFalse(model.canRename)
+        XCTAssertFalse(model.canSetType)
+        model.showStructTypes(variable: "a0")
+        XCTAssertNil(model.structDialog)
+        let call = VariableReference(name: "sub_1010", line: 1, column: 4, address: 0x1010, access: .read)
+        model.selectedFunction = call
+        XCTAssertFalse(model.canSetType)
+        model.perform(.rename)
+        XCTAssertEqual(model.dialog, .rename)
+        XCTAssertEqual(model.dialogAddress, 0x1010)
+        model.dialog = nil
+        model.perform(.xrefs)
+        XCTAssertEqual(model.dialog, .references)
+        XCTAssertEqual(model.dialogAddress, 0x1010)
+        model.dialog = nil
+        model.followSymbol(call.name)
+        XCTAssertEqual(model.location, Location(address: 0x1010, tab: .pseudo))
+    }
+
+    @MainActor
+    func testKunaLocalActionsAndMemberPrecedence() async {
+        let original = DecompilerBackend.preferred
+        let model = Workspace()
+        defer {
+            model.closeFile()
+            DecompilerBackend.preferred = original
+        }
+        model.info = info
+        model.info?.decompilers = [.kuna]
+        model.address = 0x1004
+        model.selectDecompiler(.kuna)
+        model.tab = .pseudo
+        let local = VariableReference(name: "v3", line: 1, column: 2, address: model.address, access: .read)
+        model.selectedVariable = local.name
+        model.selectedReference = local
+        model.pseudoReferences = [local.name: [local]]
+        model.perform(.rename)
+        XCTAssertEqual(model.dialog, .renameVariable(local.name))
+        XCTAssertEqual(model.dialogAddress, 0x1000)
+        model.dialog = nil
+        model.perform(.setType)
+        XCTAssertEqual(model.structDialog?.variable, local.name)
+        XCTAssertNil(model.typeDialog)
+        model.structDialog = nil
+
+        let field = MemberKey(owner: "WordStats", name: "digitCount")
+        let ref = VariableReference(name: field.name, line: 1, column: 6, address: model.address, access: .read)
+        model.selectedMember = field
+        model.selectedReference = ref
+        model.pseudoMembers = [field: [ref]]
+        XCTAssertFalse(model.canRename, "N on a field must not rename its base or the enclosing function.")
+        model.perform(.xrefs)
+        XCTAssertEqual(model.dialog, .memberReferences(field))
+        model.dialog = nil
+        model.perform(.setType)
+        XCTAssertEqual(model.structDialog?.variable, local.name)
+    }
+
+    @MainActor
+    func testKunaRenameTypeMemberSearchAndReopen() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["ADI_KUNA"] != nil, let sample = env["ADI_SAMPLE"] else {
+            throw XCTSkip("Set ADI_KUNA and ADI_SAMPLE to test Kuna edits on WordCount.")
+        }
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let binary = directory.appendingPathComponent("Word Count")
+        let document = binary.appendingPathExtension("adi")
+        try files.copyItem(at: URL(fileURLWithPath: sample), to: binary)
+        let original = DecompilerBackend.preferred
+        let model = Workspace()
+        defer {
+            model.closeFile()
+            DecompilerBackend.preferred = original
+        }
+        let loaded = try await model.engine.open(binary)
+        let function = try XCTUnwrap(loaded.functions.first { $0.name.hasSuffix("count_char") })
+        model.info = loaded
+        model.binary = binary
+        model.database = try Database(binary: binary)
+        model.databaseURL = document
+        model.address = function.address
+        model.selectDecompiler(.kuna)
+        let source = "struct WordStats { unsigned int words; unsigned int letters; unsigned int digitCount; };"
+        try await model.applyType(TypeDialog(operation: .add, source: ""), source: source)
+        model.show(.pseudo)
+        for _ in 0..<500 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.loading)
+        XCTAssertNil(model.viewError)
+        let targets = try await model.engine.kunaTargets(at: function.address)
+        let arg = try XCTUnwrap(targets.first { $0.storage == .parameter(0) })
+        model.selectedVariable = arg.name
+        model.selectedReference = model.pseudoReferences[arg.name]?.last
+        model.perform(.rename)
+        let dialog = try XCTUnwrap(model.dialog)
+        XCTAssertEqual(dialog, .renameVariable(arg.name))
+        try await model.edit(dialog, text: "stats")
+        model.dialog = nil
+        XCTAssertEqual(model.selectedVariable, "stats")
+        XCTAssertEqual(model.variableJump?.reference, model.pseudoReferences["stats"]?.last)
+        model.perform(.setType)
+        XCTAssertEqual(model.structDialog?.variable, "stats")
+        let renamed = try await model.engine.kunaTargets(at: function.address)
+        try await model.setStructure("WordStats *", on: XCTUnwrap(renamed.first { $0.name == "stats" }), in: function)
+        model.structDialog = nil
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        XCTAssertTrue(model.pseudocode.contains("stats->digitCount"))
+        let accesses = try XCTUnwrap(model.pseudoMembers[key])
+        XCTAssertEqual(accesses.map(\.access), [.write, .read])
+        model.selectedMember = key
+        model.perform(.xrefs)
+        XCTAssertEqual(model.dialog, .memberReferences(key))
+        var results = MemberResults()
+        try await model.searchMembers(key) { results = $0 }
+        let hits = results.hits.filter { $0.function.address == function.address }
+        XCTAssertEqual(hits.map(\.reference), accesses)
+        model.dialog = nil
+        let hit = try XCTUnwrap(hits.last)
+        model.jumpToMember(key, hit: hit)
+        XCTAssertEqual(model.variableJump?.reference, hit.reference)
+
+        let saved = try Database.read(document)
+        XCTAssertNil(saved.variableNames)
+        XCTAssertNil(saved.typeEdits?.signatures[function.address])
+        let fresh = R2Engine()
+        defer { fresh.close() }
+        _ = try await fresh.open(binary, restoring: saved)
+        let restored = try await fresh.decompile(at: function.address, using: .kuna)
+        XCTAssertEqual(restored.code, model.pseudocode)
+        XCTAssertEqual(restored.memberReferences[key], accesses)
+        let typed = try await model.engine.kunaTargets(at: function.address)
+        let target = try XCTUnwrap(typed.first { $0.name == "stats" })
+        XCTAssertTrue(target.hasOverride)
+        try await model.updateKunaType(nil, on: target, in: function)
+        XCTAssertNil(model.pseudoMembers[key])
+        XCTAssertTrue(model.pseudoVariables.contains("stats"))
+        XCTAssertNil(model.failure)
+    }
+
+    #if os(macOS) && arch(arm64)
+    @MainActor
+    func testKunaRenameAndRetypeMergedLocalAfterTypingArgv() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["ADI_KUNA"] != nil, let sample = env["ADI_SAMPLE"] else {
+            throw XCTSkip("Set ADI_KUNA and ADI_SAMPLE to test merged Kuna locals on WordCount.")
+        }
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let binary = directory.appendingPathComponent("WordCount")
+        let document = binary.appendingPathExtension("adi")
+        try files.copyItem(at: URL(fileURLWithPath: sample), to: binary)
+        let original = DecompilerBackend.preferred
+        let model = Workspace()
+        defer {
+            model.closeFile()
+            DecompilerBackend.preferred = original
+        }
+        let loaded = try await model.engine.open(binary)
+        try XCTSkipUnless(loaded.arch == "arm64", "WordCount's merged local is specific to ARM64.")
+        let function = try XCTUnwrap(loaded.function(at: loaded.entry))
+        model.info = loaded
+        model.binary = binary
+        model.database = try Database(binary: binary)
+        model.databaseURL = document
+        model.address = function.address
+        model.selectDecompiler(.kuna)
+        model.show(.pseudo)
+        for _ in 0..<500 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.loading)
+        XCTAssertNil(model.viewError)
+
+        func selectDeclaration(_ name: String) throws {
+            let ref = try XCTUnwrap(model.pseudoReferences[name]?.first { $0.access == .declaration }, model.pseudocode)
+            model.jumpToVariableReference(ref)
+            XCTAssertEqual(model.selectedReference, ref)
+        }
+        func rename(_ name: String, to replacement: String) async throws {
+            try selectDeclaration(name)
+            model.perform(.rename)
+            let dialog = try XCTUnwrap(model.dialog)
+            XCTAssertEqual(dialog, .renameVariable(name))
+            try await model.edit(dialog, text: replacement)
+            model.dialog = nil
+            XCTAssertEqual(model.selectedVariable, replacement)
+            XCTAssertNil(model.pseudoReferences[name])
+        }
+        func setType(_ type: String, on name: String) async throws {
+            try selectDeclaration(name)
+            model.perform(.setType)
+            XCTAssertEqual(model.structDialog?.variable, name)
+            let targets = try await model.engine.kunaTargets(at: function.address)
+            let target = try XCTUnwrap(targets.first { $0.name == name })
+            try await model.updateKunaType(type, on: target, in: function)
+            model.structDialog = nil
+        }
+
+        // Typing argv merges s1 and v2 into a new local absent from the original analysis.
+        XCTAssertNil(model.pseudoReferences["v1"])
+        try await setType("char **", on: "a1")
+        try await rename("a1", to: "argv")
+        try await rename("a0", to: "argc")
+        XCTAssertEqual(model.pseudoReferences["v1"]?.count, 5, model.pseudocode)
+        XCTAssertNotNil(model.pseudoReferences["v3"])
+        try await rename("v1", to: "inputText")
+        let refs = try XCTUnwrap(model.pseudoReferences["inputText"])
+        XCTAssertEqual(refs.count, 5)
+        let lines = model.pseudocode.components(separatedBy: "\n")
+        for ref in refs {
+            XCTAssertTrue(lines.indices.contains(ref.line) && ref.range(in: lines[ref.line]) != nil)
+        }
+        try await setType("unsigned char *", on: "inputText")
+        try await rename("argc", to: "argumentCount")
+        XCTAssertNil(model.failure)
+
+        let fresh = R2Engine()
+        defer { fresh.close() }
+        _ = try await fresh.open(binary, restoring: Database.read(document))
+        let restored = try await fresh.decompile(at: function.address, using: .kuna)
+        XCTAssertTrue(restored.unresolvedTypes.isEmpty)
+        XCTAssertEqual(restored.code, model.pseudocode)
+        XCTAssertEqual(restored.references["inputText"]?.count, 5)
+        XCTAssertNotNil(restored.references["argumentCount"])
+        XCTAssertEqual(restored.kunaTargets.first { $0.name == "argv" }?.type, "char **")
+        let local = try XCTUnwrap(restored.kunaTargets.first { $0.name == "inputText" })
+        XCTAssertTrue(local.hasOverride)
+        XCTAssertEqual(local.type, "unsigned char *")
+    }
+    #endif
 
     func testDatabaseRoundTripAndChangedBinary() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

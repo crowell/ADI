@@ -8,7 +8,7 @@ struct Pseudocode: View {
     var body: some View {
         if let code = model.code {
             let lines = code.code.components(separatedBy: "\n")
-            let selected = picked ?? code.lineAddresses.first(where: { $0.value == model.address })?.key
+            let selected = model.reference?.line ?? picked ?? code.lineAddresses.first(where: { $0.value == model.address })?.key
             let pointSize = 14 * model.zoom
             GeometryReader { proxy in
                 ScrollViewReader { reader in

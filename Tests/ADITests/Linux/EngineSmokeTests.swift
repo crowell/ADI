@@ -6,7 +6,7 @@ import XCTest
 final class LinuxEngineSmokeTests: XCTestCase {
     /// Build a native ELF on each architecture. A space in the path also
     /// exercises the argument handling in the Linux r2 subprocess.
-    private func compileWordCount() throws -> URL {
+    private func compileWordCount(debugInfo: Bool = true) throws -> URL {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -15,7 +15,7 @@ final class LinuxEngineSmokeTests: XCTestCase {
         let binary = directory.appendingPathComponent("Word Count")
         let compiler = Process()
         compiler.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        compiler.arguments = ["clang", "-g", "-O0", root.appendingPathComponent("Examples/WordCount.c").path,
+        compiler.arguments = ["clang", debugInfo ? "-g" : "-g0", "-O0", root.appendingPathComponent("Examples/WordCount.c").path,
                               "-o", binary.path]
         try compiler.run()
         compiler.waitUntilExit()
@@ -30,7 +30,7 @@ final class LinuxEngineSmokeTests: XCTestCase {
         let info = try await engine.open(binary)
         XCTAssertEqual(info.format, "ELF")
         XCTAssertEqual(info.bits, 64)
-        XCTAssertTrue(info.hasDecompiler, "Install r2ghidra for the same radare2 installation as ADI.")
+        XCTAssertTrue(info.decompilers.contains(.r2ghidra), "Install r2ghidra for the same radare2 installation as ADI.")
         let main = try XCTUnwrap(info.function(at: info.entry))
         XCTAssertEqual(main.displayName, "main")
         let helper = try XCTUnwrap(info.functions.first { $0.displayName == "analyze_text" })
@@ -141,6 +141,80 @@ final class LinuxEngineSmokeTests: XCTestCase {
         XCTAssertFalse(reset.desktopSaved)
         XCTAssertEqual(reset.desktop, DesktopLayout(mainWindow: arranged.mainWindow))
         reset.close()
+    }
+
+    @MainActor
+    func testKunaEditsAndFieldReferencesInDesktop() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ADI_KUNA"] != nil, "Set ADI_KUNA for the Kuna desktop test.")
+        let binary = try compileWordCount(debugInfo: false)
+        let document = binary.appendingPathExtension("adi")
+        var database = try Database(binary: binary)
+        database.typeEdits = TypeEdits(declarations: ["struct WordStats { int words; int letters; int digitCount; };"])
+        try database.save(to: document)
+        let previous = DecompilerBackend.preferred
+        let model = LinuxWorkspace()
+        defer {
+            model.close()
+            DecompilerBackend.preferred = previous
+        }
+        func waitForDesktop() async throws {
+            for _ in 0..<500 {
+                if model.opening == nil && model.loadingViews.isEmpty && !model.saving {
+                    XCTAssertEqual(model.error, "")
+                    XCTAssertEqual(model.editError, "")
+                    XCTAssertTrue(model.failedViews.isEmpty, "\(model.failedViews)")
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw TypeIssue("Timed out waiting for Kuna.")
+        }
+
+        model.open(document)
+        try await waitForDesktop()
+        model.selectDecompiler(.kuna)
+        let function = try XCTUnwrap(model.info?.functions.first { $0.displayName == "count_char" })
+        model.navigate(function.address, in: .pseudo)
+        try await waitForDesktop()
+        let argument = try XCTUnwrap(model.code?.kunaTargets.first { $0.storage == .parameter(0) })
+        let declaration = try XCTUnwrap(model.code?.references[argument.name]?.first)
+        model.select(PseudocodeSelection(variable: argument.name, reference: declaration), at: function.address)
+        model.rename()
+        model.text = "stats"
+        model.submit()
+        try await waitForDesktop()
+        XCTAssertEqual(model.variable, "stats")
+        model.setType()
+        await model.searchTask?.value
+        guard case .assign(let target) = model.edit else { return XCTFail("Missing Kuna type editor") }
+        XCTAssertNotNil(target.kuna)
+        model.text = "WordStats *"
+        model.submit()
+        try await waitForDesktop()
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        let hit = try XCTUnwrap(model.code?.memberReferences[key]?.first)
+        model.select(PseudocodeSelection(variable: "stats", member: key, reference: hit), at: hit.address ?? function.address)
+        model.xrefs()
+        await model.searchTask?.value
+        let hits = try XCTUnwrap(model.memberHits)
+        XCTAssertTrue(hits.contains { AccessFilter.reads.includes($0.reference.access) })
+        let (row, write) = try XCTUnwrap(zip(model.hits, hits).first {
+            $0.1.function == function && AccessFilter.writes.includes($0.1.reference.access)
+        })
+        model.followReference(row, memberHit: write)
+        try await waitForDesktop()
+        XCTAssertEqual(model.member, key)
+        XCTAssertEqual(model.reference, write.reference)
+        XCTAssertFalse(try XCTUnwrap(Database.read(document).kunaEdits?[function.address]).isEmpty)
+        model.select(PseudocodeSelection(variable: "stats"), at: function.address)
+        model.setType()
+        await model.searchTask?.value
+        guard case .assign(let typed) = model.edit else { return XCTFail("Missing Kuna reset control") }
+        XCTAssertTrue(typed.hasOverride)
+        model.text = ""
+        model.submit()
+        try await waitForDesktop()
+        XCTAssertFalse(try XCTUnwrap(model.code?.kunaTargets.first { $0.name == "stats" }).hasOverride)
     }
 
     @MainActor

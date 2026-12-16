@@ -12,7 +12,8 @@ struct StructTypeDialog: Identifiable {
 @MainActor
 extension Workspace {
     func showStructTypes(variable: String?, creating: Bool = false) {
-        guard active, let function else { return }
+        guard active, canEditPseudocode, let function else { return }
+        if decompiler == .kuna, let variable, pseudoReferences[variable]?.isEmpty != false { return }
         docking.bringMainForward()
         structDialog = StructTypeDialog(function: function, variable: variable, creating: creating)
     }
@@ -22,6 +23,10 @@ extension Workspace {
             throw CancellationError()
         }
         let session = engine
+        if target.kuna != nil {
+            try await updateKunaType(type, on: target, in: current)
+            return
+        }
         if target.frameEdit != nil {
             try await updateFrameType(type, on: target, in: current)
             return
@@ -53,6 +58,20 @@ extension Workspace {
         case .temporary:
             try await updateTemporary(target, type: type, in: current)
         }
+    }
+
+    func updateKunaType(_ type: String?, on target: TypeTarget, in function: FunctionInfo) async throws {
+        guard active, database != nil, decompiler == .kuna, target.kuna != nil else {
+            throw TypeIssue("Select a Kuna variable before changing its type.")
+        }
+        let session = engine
+        let result = try await session.setKunaType(type, on: target, at: function.address)
+        guard session === engine else { throw CancellationError() }
+        database?.setKunaEdits(result.edits, at: function.address)
+        do { try persistEdits() }
+        catch { failure = "Could not save the Kuna variable type.\n\(error.localizedDescription)" }
+        log("Set \(function.displayName) · \(result.name) to \(type ?? "its inferred type").")
+        refreshVariable(target.name, as: result.name, code: result.code, at: function.address, using: .kuna)
     }
 
     func resetFrameType(_ target: TypeTarget, in function: FunctionInfo) async throws {
@@ -126,11 +145,13 @@ struct StructTypeSheet: View {
     @State private var filter = ""
     @State private var depth = 1
     @State private var constant = false
+    @State private var customType: String?
     @State private var loading = true
     @State private var saving = false
     @State private var error = ""
 
     private var target: TypeTarget? { targets.first { $0.name == variable } }
+    private var usesKuna: Bool { model.decompiler == .kuna && !dialog.isFrame && dialog.register == nil }
     private var locals: Set<String> { model.database?.typeEdits?.localNames ?? [] }
 
     /// Include typedefs such as Counts that name an anonymous DWARF structure.
@@ -157,12 +178,13 @@ struct StructTypeSheet: View {
         let rows = definitions
         let visible = rows.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
         let current = visible.first { $0.name == selection }
+        let proposed = proposedType(current)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if let register = dialog.register {
                     Text("Set struct type for \(register.name) at \(register.address.r2Address)").font(.headline)
                 } else {
-                    Text("Set struct type").font(.headline)
+                    Text(usesKuna ? "Set type" : "Set struct type").font(.headline)
                 }
                 Spacer()
                 Text(dialog.function.displayName).font(.system(.body, design: .monospaced)).foregroundStyle(.secondary)
@@ -184,10 +206,20 @@ struct StructTypeSheet: View {
                     Spacer()
                     if let target { Text(target.type).font(.custom("Menlo", size: 12)).lineLimit(1).foregroundStyle(.secondary) }
                 }
-                if let target, dialog.isFrame || dialog.register != nil || target.frameEdit != nil || target.storage == .temporary {
+                if let target, usesKuna || dialog.isFrame || dialog.register != nil || target.frameEdit != nil || target.storage == .temporary {
                     HStack {
-                        Text(scopeDescription(target))
-                            .font(.callout).foregroundStyle(.secondary)
+                        if usesKuna {
+                            Text("C type")
+                            TextField("e.g. unsigned int or WordStats *", text: Binding(
+                                get: { proposed }, set: { customType = $0 }
+                            ))
+                            .font(.system(.body, design: .monospaced))
+                            .accessibilityLabel("C type")
+                            .help("Enter a C type or choose a struct or union below.")
+                        } else {
+                            Text(scopeDescription(target))
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         if target.hasOverride {
                             Button("Use inferred type") { submit(nil, target) }
@@ -231,10 +263,10 @@ struct StructTypeSheet: View {
                     }.pickerStyle(.segmented).frame(width: 350)
                     Toggle("const", isOn: $constant)
                     Spacer()
-                    if let current {
+                    if !usesKuna, let current {
                         Text(typeName(current)).font(.custom("Menlo", size: 12)).lineLimit(1).truncationMode(.middle)
                     }
-                }
+                }.disabled(usesKuna && current == nil)
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
@@ -242,18 +274,22 @@ struct StructTypeSheet: View {
                 Spacer()
                 Button("Cancel") { model.structDialog = nil }.keyboardShortcut(.cancelAction)
                 Button("Apply") {
-                    if let current, let target { submit(current, target) }
+                    if let target { submit(proposed, target) }
                 }.keyboardShortcut(.defaultAction)
-                    .disabled(loading || current == nil || target == nil)
+                    .disabled(loading || proposed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || target == nil)
             }
         }.padding(18).frame(width: 710)
         .disabled(saving).interactiveDismissDisabled(saving)
         .task { await load() }
         .onChange(of: variable) { _, _ in chooseDefaults() }
+        .onChange(of: selection) { _, _ in customType = nil }
+        .onChange(of: depth) { _, _ in customType = nil }
+        .onChange(of: constant) { _, _ in customType = nil }
         .sheet(item: $editor) { operation in
             TypeEditor(model: model, dialog: operation, startInStruct: true) { name in
                 editor = nil
                 if let name {
+                    customType = nil
                     filter = ""
                     selection = name
                     error = definitions.contains { $0.name == name } ? "" : "Choose a struct or union to apply."
@@ -285,14 +321,23 @@ struct StructTypeSheet: View {
                 chooseDefaults()
                 return
             }
-            let items = try await session.typeTargets(at: dialog.function.address)
+            let items: [TypeTarget]
+            if usesKuna {
+                items = try await session.kunaTargets(at: dialog.function.address)
+            } else {
+                items = try await session.typeTargets(at: dialog.function.address)
+            }
             guard session === model.engine, !Task.isCancelled else { return }
-            targets = items
             if let name = dialog.variable, !items.contains(where: { $0.name == name }) {
-                targets.append(TypeTarget(name: name, type: "Unknown", storage: .temporary))
+                guard !usesKuna else { throw TypeIssue("Kuna could not identify \(name). Select a declared variable or argument.") }
+                targets = items + [TypeTarget(name: name, type: "Unknown", storage: .temporary)]
+            } else {
+                targets = items
             }
             variable = dialog.variable ?? targets.first?.name ?? ""
-            if targets.isEmpty { error = "No typed variables available. Set the function prototype first." }
+            if targets.isEmpty {
+                error = usesKuna ? "Kuna found no editable variables or arguments." : "No typed variables available. Set the function prototype first."
+            }
             chooseDefaults()
             if dialog.creating { create() }
         } catch { self.error = error.localizedDescription }
@@ -312,10 +357,11 @@ struct StructTypeSheet: View {
 
     private func chooseDefaults() {
         guard let target else { return }
+        customType = nil
         let base = target.type.split { $0.isWhitespace || $0 == "*" }.last.map(String.init) ?? ""
         let rows = definitions
         let match = rows.first { $0.name == base }
-        selection = match?.name ?? rows.first(where: { locals.contains($0.name) })?.name
+        selection = match?.name ?? (usesKuna ? nil : rows.first(where: { locals.contains($0.name) })?.name)
         depth = min(2, target.type.filter { $0 == "*" }.count)
         if depth == 0 && match == nil && !dialog.isFrame {
             if case .stack = target.storage, dialog.register == nil { depth = 0 } else { depth = 1 }
@@ -327,6 +373,12 @@ struct StructTypeSheet: View {
 
     private func typeName(_ entry: TypeInfo) -> String {
         (constant ? "const " : "") + entry.name + (depth == 0 ? "" : " " + String(repeating: "*", count: depth))
+    }
+
+    private func proposedType(_ entry: TypeInfo?) -> String {
+        if usesKuna, let customType { return customType }
+        if let entry { return typeName(entry) }
+        return usesKuna ? target?.type ?? "" : ""
     }
 
     private func create() { editor = TypeDialog(operation: .add, source: "") }
@@ -341,7 +393,7 @@ struct StructTypeSheet: View {
         }
     }
 
-    private func submit(_ entry: TypeInfo?, _ target: TypeTarget) {
+    private func submit(_ type: String?, _ target: TypeTarget) {
         saving = true
         Task {
             defer { saving = false }
@@ -354,8 +406,11 @@ struct StructTypeSheet: View {
                         throw TypeIssue("The variable changed. Select the register again.")
                     }
                 }
-                if let entry {
-                    try await model.setStructure(typeName(entry), on: target, in: dialog.function)
+                if usesKuna {
+                    let assignment = try type.map(CType.clean)
+                    try await model.updateKunaType(assignment, on: target, in: dialog.function)
+                } else if let type {
+                    try await model.setStructure(type, on: target, in: dialog.function)
                 } else if dialog.isFrame || target.frameEdit != nil {
                     try await model.resetFrameType(target, in: dialog.function)
                 } else {

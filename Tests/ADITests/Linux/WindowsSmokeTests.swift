@@ -40,9 +40,9 @@ final class WindowsSmokeTests: XCTestCase {
         XCTAssertEqual(info.bits, 64)
         XCTAssertFalse(first.blocks.isEmpty)
         if ProcessInfo.processInfo.environment["ADI_REQUIRE_DECOMPILER"] == "1" {
-            XCTAssertTrue(info.hasDecompiler, "Missing r2ghidra for the selected radare2.exe")
+            XCTAssertTrue(info.decompilers.contains(.r2ghidra), "Missing r2ghidra for the selected radare2.exe")
         }
-        if info.hasDecompiler {
+        if !info.decompilers.isEmpty {
             first.display(.pseudo)
             try await waitForViews(first)
             XCTAssertFalse(try XCTUnwrap(first.code).code.isEmpty)

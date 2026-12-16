@@ -90,6 +90,7 @@ final class Workspace {
     var focusConsole = 0
     var instructions = [Instruction]()
     var blocks = [BasicBlock]()
+    private(set) var decompiler = DecompilerBackend.r2ghidra
     var pseudocode = ""
     var rawBytes = [UInt8]()
     var base: UInt64 = 0
@@ -148,6 +149,7 @@ final class Workspace {
                 database = edits
                 databaseURL = documentURL
                 info = loaded
+                decompiler = .selected(for: loaded)
                 strings = restoredStrings
                 scale = navigation
                 if let bytes = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity {
@@ -164,7 +166,7 @@ final class Workspace {
                 log("Loading \(url.path)")
                 log("File format: \(loaded.format)   Processor: \(loaded.arch) (\(loaded.bits)-bit)")
                 log("radare2: \(loaded.functions.count) functions, \(loaded.sections.count) sections, \(loaded.imports.count) imports.")
-                log(loaded.hasDecompiler ? "r2ghidra: decompiler loaded." : "r2ghidra unavailable. Check the plugin installation.")
+                log(decompiler.status(in: loaded))
                 let slots = Set((edits.stackNames ?? []).map(\.slot))
                 let nameCount = edits.names.count + (edits.stringNames?.count ?? 0) + slots.count
                 if !edits.comments.isEmpty || nameCount > 0 {
@@ -204,21 +206,9 @@ final class Workspace {
         structDialog = nil
         selectedOperand = nil
         referenceOperand = nil
-        pseudoVariables = []
-        selectedVariable = nil
-        selectedReference = nil
-        selectedFunction = nil
-        pseudoFunctions = [:]
-        pseudoReferences = [:]
-        selectedMember = nil
+        clearPseudocode()
         selectedTypeMember = nil
-        pseudoMembers = [:]
         memberIndex = MemberIndex()
-        pendingMemberJump = nil
-        variableReferences = []
-        variableJump = nil
-        displayOnlyTypes = []
-        unresolvedTypes = []
         dialog = nil
         docking.closeAll()
         dock = DockLayout()
@@ -238,10 +228,8 @@ final class Workspace {
         logs = []
         strings = nil
         types = nil
-        lineAddresses = [:]
         address = 0
         instructions = []
-        pseudocode = ""
         blocks = []
         rawBytes = []
         history = NavigationHistory()
@@ -370,7 +358,9 @@ final class Workspace {
     }
 
     func followSymbol(_ symbol: String) {
-        if let destination = info?.resolve(symbol, relativeTo: address) {
+        if let selectedFunction, selectedFunction.name == symbol, let target = info?.functionTarget(selectedFunction) {
+            navigate(to: target.address, in: .pseudo)
+        } else if let destination = info?.resolve(symbol, relativeTo: address) {
             navigate(to: destination, in: info?.function(at: destination) == nil ? .hex : .pseudo)
         } else { NSSound.beep() }
     }
@@ -388,11 +378,12 @@ final class Workspace {
 
     func searchMembers(_ key: MemberKey, update: (MemberResults) -> Void) async throws {
         guard let info else { throw CancellationError() }
-        let index = memberIndex
+        let index = memberIndex, backend = decompiler
         let owners = try await engine.memberOwners(for: key.owner)
-        try await index.search(key, in: info.functions, owners: owners, load: { [engine] function in
+        let functions = backend == .kuna ? info.functions.filter { !$0.isImport } : info.functions
+        try await index.search(key, in: functions, owners: owners, load: { [engine] function in
             guard index === self.memberIndex else { throw CancellationError() }
-            return try await engine.members(in: function)
+            return try await engine.members(in: function, using: backend)
         }, update: { results in
             if index === self.memberIndex { update(results) }
         })
@@ -445,6 +436,44 @@ final class Workspace {
         }
     }
 
+    func selectDecompiler(_ backend: DecompilerBackend) {
+        guard active, let info, dialog == nil, typeDialog == nil, structDialog == nil else { return }
+        guard info.decompilers.contains(backend) else {
+            docking.bringMainForward()
+            failure = backend.unavailableMessage
+            return
+        }
+        DecompilerBackend.preferred = backend
+        guard backend != decompiler else { return }
+        decompiler = backend
+        memberIndex = MemberIndex()
+        log(backend.status(in: info))
+        cancelRender(.pseudo)
+        displayed[.pseudo] = nil
+        viewErrors[.pseudo] = nil
+        clearPseudocode()
+        if visibleViews.contains(.pseudo) { render(.pseudo) }
+    }
+
+    // Token ranges and pending jumps are specific to one decompiler's text.
+    private func clearPseudocode() {
+        pseudocode = ""
+        lineAddresses = [:]
+        pseudoVariables = []
+        selectedVariable = nil
+        selectedReference = nil
+        selectedFunction = nil
+        pseudoFunctions = [:]
+        pseudoReferences = [:]
+        selectedMember = nil
+        pseudoMembers = [:]
+        pendingMemberJump = nil
+        variableReferences = []
+        variableJump = nil
+        displayOnlyTypes = []
+        unresolvedTypes = []
+    }
+
     private func installPseudocode(_ result: DecompiledFunction, in function: FunctionInfo) {
         pseudocode = result.code
         lineAddresses = result.lineAddresses
@@ -459,10 +488,14 @@ final class Workspace {
         variableJump = nil
         displayOnlyTypes = result.displayOnlyTypes
         unresolvedTypes = result.unresolvedTypes
-        memberIndex.record(FunctionMembers(result, in: function), at: function.address)
+        if decompiler == .r2ghidra || !function.isImport {
+            memberIndex.record(FunctionMembers(result, in: function), at: function.address)
+        }
     }
 
-    func refreshVariable(_ old: String, as name: String, code: DecompiledFunction, at start: UInt64) {
+    func refreshVariable(_ old: String, as name: String, code: DecompiledFunction, at start: UInt64,
+                         using backend: DecompilerBackend) {
+        guard decompiler == backend else { return }
         // Member results cache the whole line, including the variable spelling.
         memberIndex = MemberIndex()
         pendingMemberJump = nil
@@ -470,6 +503,7 @@ final class Workspace {
         if let function, function.address == start {
             let occurrence = selectedReference.flatMap { pseudoReferences[old]?.firstIndex(of: $0) }
             cancelRender(.pseudo)
+            viewErrors[.pseudo] = nil
             displayed[.pseudo] = address
             installPseudocode(code, in: function)
             if let refs = pseudoReferences[name] {
@@ -626,7 +660,7 @@ final class Workspace {
         let graph = usesGraph
         pendingAddress[view] = at
         if !keepContent { loadingViews.insert(view) }
-        renderTasks[view] = Task { [engine] in
+        renderTasks[view] = Task { [engine, decompiler] in
             defer {
                 if !Task.isCancelled {
                     loadingViews.remove(view)
@@ -664,12 +698,12 @@ final class Workspace {
                     instructions = result
                     if result.isEmpty { viewErrors[view] = "No instructions at \(at.r2Address)." }
                 case .pseudo:
-                    guard info.hasDecompiler else {
-                        viewErrors[view] = "The r2ghidra plugin is unavailable. Check the plugin installation and reopen the file."
+                    guard info.decompilers.contains(decompiler) else {
+                        viewErrors[view] = "No decompiler available. Choose Options > Decompiler for setup instructions."
                         return
                     }
                     guard let function = info.function(at: at) else { viewErrors[view] = "Select a function to decompile."; return }
-                    let result = try await engine.decompile(at: function.address)
+                    let result = try await engine.decompile(at: function.address, using: decompiler)
                     try Task.checkCancellation()
                     installPseudocode(result, in: function)
                     finishMemberJump()

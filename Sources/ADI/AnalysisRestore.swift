@@ -29,6 +29,9 @@ extension R2Engine {
         if let names = edits.variableNames {
             warnings += try await restoreVariableNames(names, info: &loaded)
         }
+        if let kuna = edits.kunaEdits {
+            warnings += try await restoreKunaEdits(kuna, in: loaded)
+        }
         for (address, comment) in edits.comments {
             try Task.checkCancellation()
             do { try await self.comment(at: address, text: comment) }

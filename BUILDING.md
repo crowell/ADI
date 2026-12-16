@@ -2,6 +2,16 @@
 
 Choose [macOS with Xcode](#build-the-mac-app), [Linux](#build-the-linux-app) or [Windows x64](#build-the-windows-app).
 
+## Optional Kuna decompiler
+
+All platforms use radare2 for analysis. For pseudocode, you can install r2ghidra, [Kuna](https://github.com/Noelo-Lab/kuna/releases) or both. ADI runs Kuna locally as a separate process. No rebuild is needed.
+
+1. Download the standalone Kuna CLI archive for your OS and CPU. ADI uses `kuna decompile --json --tokens` and `--assert` for type assignments. It was tested with [v1.1022](https://github.com/Noelo-Lab/kuna/releases/tag/v1.1022).
+2. Extract `kuna` or `kuna.exe` into a directory on `PATH`. On macOS and Linux, ADI also checks `~/.local/bin`. To select a specific executable, set `ADI_KUNA` to its absolute path before launching ADI.
+3. Open a binary, [select Kuna](docs/USAGE.md#choose-a-decompiler) in the status bar and press **F5**. The first run can take longer while Kuna prepares its processor specifications.
+
+To run the optional integration tests with both engines, set `ADI_KUNA` to the executable and `ADI_SAMPLE` to a local, unoptimized WordCount binary built from [Examples/WordCount.c](Examples/WordCount.c) with symbols, then run `swift test --filter Kuna`. On macOS, `make app` builds the sample at `.build/Examples/WordCount`.
+
 ## Build the Mac app
 
 Install the full Xcode 26 or later and select it in **Xcode → Settings → Locations → Command Line Tools**. The layered app icon uses Xcode’s asset compiler. ADI targets macOS 14 or later and builds for the host architecture.
@@ -16,7 +26,7 @@ The result is a locally signed `dist/ADI.app` with the icon and a WordCount samp
 
 ### Run it
 
-Install [radare2](https://github.com/radareorg/radare2#installation) for analysis. Install [r2ghidra](https://github.com/radareorg/r2ghidra#installing) for pseudocode and register typing. With Homebrew, run
+Install [radare2](https://github.com/radareorg/radare2#installation) for analysis. For pseudocode, install [r2ghidra](https://github.com/radareorg/r2ghidra#installing), [Kuna](#optional-kuna-decompiler) or both. Register typing in ADI View requires r2ghidra. With Homebrew, run
 
 ```sh
 brew install radare2
@@ -76,7 +86,7 @@ swift --version
 pkg-config --modversion Qt6Widgets libcrypto
 ```
 
-ADI runs `r2` for analysis and uses its r2ghidra plugin for pseudocode. If both already work, skip to [Build and launch](#build-and-launch). If you have [radare2 6.2.6](https://github.com/radareorg/radare2/releases/tag/6.2.6), install its matching plugin from the same user account that will run ADI.
+ADI runs `r2` for analysis and defaults to its r2ghidra plugin for pseudocode. If you already have radare2 and your preferred decompiler, skip to [Build and launch](#build-and-launch). If you have [radare2 6.2.6](https://github.com/radareorg/radare2/releases/tag/6.2.6), install its matching plugin from the same user account that will run ADI.
 
 ```sh
 r2pm -U
@@ -171,7 +181,7 @@ clang -O0 Examples\WordCount.c -o .build\debug\WordCount.exe
 
 The leading dots load settings into the current shell. In a new PowerShell window, run both dot-sourced scripts again from the checkout before launching ADI. If you see a missing Qt DLL or platform plugin error, check that the selected kit has `bin\Qt6Widgets.dll` and `plugins\platforms\qwindows.dll`.
 
-[Backend.ps1](Windows/Backend.ps1) downloads Windows x64 builds of radare2 and r2ghidra 6.2.6, verifies their SHA-256 checksums and extracts them under `.build\windows-r2`. To use your own installation, skip that script and put `radare2.exe` on `PATH` or set `ADI_R2` to its full path. Pseudocode requires a matching r2ghidra plugin.
+[Backend.ps1](Windows/Backend.ps1) downloads Windows x64 builds of radare2 and r2ghidra 6.2.6, verifies their SHA-256 checksums and extracts them under `.build\windows-r2`. To use your own installation, skip that script and put `radare2.exe` on `PATH` or set `ADI_R2` to its full path. For pseudocode, install the matching r2ghidra plugin or [Kuna](#optional-kuna-decompiler).
 
 Select `main` and press **F5** for pseudocode. Drag a tab or the **Functions** or **Output** header to a highlighted edge to split the workspace. ADI [remembers the layout](docs/USAGE.md#remember-a-desktop) and stores databases under `%LOCALAPPDATA%\ADI\Databases`. If the disassembly columns look uneven, install a fixed-width font such as [Cascadia Mono](https://github.com/microsoft/cascadia-code/releases) and reopen ADI.
 

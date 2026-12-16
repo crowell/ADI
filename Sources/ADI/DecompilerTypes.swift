@@ -36,6 +36,7 @@ struct TypeTarget: Identifiable, Equatable, Sendable {
     /// The assembly assignment backing a verified decompiler local.
     var frameEdit: FrameTypeEdit?
     var decompilerName: String?
+    var kuna: KunaIdentity?
     var sourceName: String { originalName ?? name }
     var id: String { name }
     var description: String {

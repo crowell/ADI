@@ -148,7 +148,7 @@ struct Desktop: View {
     private var start: some View {
         VStack(spacing: 18) {
             Text("ADI").font(.system(size: 42, weight: .bold)).foregroundStyle(Ink.blue)
-            Text("Binary analysis with radare2 and r2ghidra").font(.title3)
+            Text("Binary analysis with radare2, r2ghidra and Kuna").font(.title3)
             HStack(spacing: 12) {
                 Button("Open file…") { model.choosing = true }.keyboardShortcut("o", modifiers: .control)
                 if let sample = model.sample { Button("Open WordCount") { model.open(sample) } }
@@ -405,7 +405,7 @@ struct Desktop: View {
                     zoom: model.zoom, select: { model.select($0, $1, in: .disassembly) },
                     follow: model.follow, breakpoints: model.debugger.breakpoints,
                     programCounter: model.debugger.pc)
-            case .pseudo: Pseudocode(model: model)
+            case .pseudo: Pseudocode(model: model).id(model.decompiler)
             case .hex: HexView(model: model)
             default: TableView(model: model, view: view, focus: $tableFocus)
             }
@@ -419,13 +419,37 @@ struct Desktop: View {
             Text(model.address.r2Address)
             Text(offset)
             if let token = model.operand { Text(token.text).foregroundStyle(Ink.blue) }
+            if model.tab == .pseudo, let code = model.code {
+                if !code.unresolvedTypes.isEmpty {
+                    Text("Unresolved edits").foregroundStyle(Color.red)
+                        .help(code.unresolvedTypes.sorted().joined(separator: ", "))
+                } else if !code.displayOnlyTypes.isEmpty {
+                    Text("Display type only").foregroundStyle(Color.gray)
+                        .help(code.displayOnlyTypes.sorted().joined(separator: ", "))
+                }
+            }
             Spacer()
             Text(model.info?.format ?? "")
             Text(model.info?.arch ?? "")
             Text("radare2")
-            if model.info?.hasDecompiler == true { Text("r2ghidra") }
+            if let info = model.info { decompilerMenu(info) }
         }
         .font(Ink.mono).lineLimit(1).padding(.horizontal, 9).frame(height: 26).background(Ink.bar)
+    }
+
+    private func decompilerMenu(_ info: BinaryInfo) -> some View {
+        let current = model.decompiler
+        return Menu(info.decompilers.contains(current) ? current.title : "Decompiler") {
+            Text("Pseudocode decompiler")
+            ForEach(DecompilerBackend.allCases, id: \.self) { backend in
+                if info.decompilers.contains(backend) {
+                    Toggle(backend.title, isOn: Binding(get: { current == backend },
+                        set: { _ in model.selectDecompiler(backend) }))
+                } else {
+                    Button("Set up \(backend.title)…") { model.selectDecompiler(backend) }
+                }
+            }
+        }.help("Choose the decompiler for Pseudocode (F5)")
     }
 
     private var output: some View {

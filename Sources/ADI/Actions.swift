@@ -34,24 +34,31 @@ extension Workspace {
         return member
     }
 
+    var canEditPseudocode: Bool {
+        !loadingViews.contains(.pseudo) && viewErrors[.pseudo] == nil
+    }
+
     private func renameTarget(at explicit: UInt64?) -> (Dialog, UInt64)? {
         if explicit == nil, tab == .types, let key = selectedTypeMember {
             return (.renameMember(key), address)
         }
         if explicit == nil, tab == .pseudo {
-            guard !loadingViews.contains(.pseudo), viewErrors[.pseudo] == nil else { return nil }
+            guard canEditPseudocode else { return nil }
             if let member = selectedMember {
-                guard pseudoMembers[member]?.isEmpty == false else { return nil }
+                guard decompiler == .r2ghidra, pseudoMembers[member]?.isEmpty == false else { return nil }
                 return (.renameMember(member), function?.address ?? address)
             }
             if let token = selectedFunction {
-                guard let target = info?.functionTarget(token) else { return nil }
+                guard decompiler == .r2ghidra || token.address != nil,
+                      let target = info?.functionTarget(token) else { return nil }
                 return (.rename, target.address)
             }
             if let selectedVariable {
                 guard let function, pseudoReferences[selectedVariable]?.isEmpty == false else { return nil }
                 return (.renameVariable(selectedVariable), function.address)
             }
+            // Unresolved Kuna tokens must never fall through to the caller.
+            if decompiler == .kuna { return nil }
         }
         if explicit == nil, tab == .disassembly, let operand = selectedOperand {
             if let member = selectedAssemblyMember {
@@ -80,7 +87,11 @@ extension Workspace {
         if tab == .disassembly, let operand = selectedOperand, operand.target == nil,
            selectedStackName == nil, selectedRegister == nil { return nil }
         if tab == .pseudo {
-            guard !loadingViews.contains(.pseudo), viewErrors[.pseudo] == nil else { return nil }
+            guard canEditPseudocode else { return nil }
+            if decompiler == .kuna {
+                guard selectedFunction == nil, let selectedVariable,
+                      pseudoReferences[selectedVariable]?.isEmpty == false else { return nil }
+            }
             if let selectedFunction { return info?.functionTarget(selectedFunction) }
         }
         return function
@@ -237,15 +248,26 @@ extension Workspace {
             log("Renamed \(key.qualifiedName) to \(key.owner).\(name).")
         case .renameVariable(let old):
             guard let index = info?.functions.firstIndex(where: { $0.address == edit }) else { return }
-            let result = try await session.renameVariable(at: edit, from: old, to: text)
-            guard session === engine else { return }
-            database?.setVariableNames(result.edits, at: edit)
-            if let signature = result.signature {
-                info?.functions[index].signature = signature
-                invalidatePrototypes()
+            let name: String
+            switch decompiler {
+            case .kuna:
+                let result = try await session.renameKunaVariable(at: edit, from: old, to: text)
+                guard session === engine else { return }
+                name = result.name
+                database?.setKunaEdits(result.edits, at: edit)
+                refreshVariable(old, as: name, code: result.code, at: edit, using: .kuna)
+            case .r2ghidra:
+                let result = try await session.renameVariable(at: edit, from: old, to: text)
+                guard session === engine else { return }
+                name = result.name
+                database?.setVariableNames(result.edits, at: edit)
+                if let signature = result.signature {
+                    info?.functions[index].signature = signature
+                    invalidatePrototypes()
+                }
+                refreshVariable(old, as: name, code: result.code, at: edit, using: .r2ghidra)
             }
-            refreshVariable(old, as: result.name, code: result.code, at: edit)
-            log("Renamed \(old) to \(result.name) in \(info?.functions[index].displayName ?? edit.r2Address).")
+            log("Renamed \(old) to \(name) in \(info?.functions[index].displayName ?? edit.r2Address).")
         case .renameString:
             let result = try await session.renameString(at: edit, to: text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard session === engine, let label = result.strings.first(where: { $0.address == edit })?.label else { return }

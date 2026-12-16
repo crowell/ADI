@@ -38,7 +38,7 @@ struct Toolbar: View {
                     if model.tab != .disassembly { model.graph = true; model.display(.disassembly) }
                     else { model.switchGraph() }
                 }
-                action("{ }", "Decompile (F5)") { model.display(.pseudo) }
+                action("{ }", "Decompile (F5). Choose r2ghidra or Kuna in the status bar.") { model.display(.pseudo) }
                 action("−", "Zoom out") { model.zoom = max(0.25, model.zoom / 1.15) }
                 action("+", "Zoom in") { model.zoom = min(3, model.zoom * 1.15) }
                 Divider().frame(height: 21)
@@ -67,6 +67,7 @@ struct Toolbar: View {
 struct Editor: View {
     @Bindable var model: LinuxWorkspace
     @FocusState private var input: Bool
+    @State private var filter = AccessFilter.all
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let edit = model.edit {
@@ -80,8 +81,17 @@ struct Editor: View {
                     TextEditor(text: $model.text).font(Ink.mono).frame(height: 230).focused($input)
                 default:
                     TextField("Value", text: $model.text).font(Ink.mono).focused($input).onSubmit { model.submit() }
-                    if case .assign = edit {
-                        Text("Enter a type or select a struct pointer below.").font(.footnote)
+                    if case .assign(let target) = edit {
+                        HStack {
+                            Text("Enter a C type or choose a type below.").font(.footnote)
+                            Spacer()
+                            if target.kuna != nil, target.hasOverride {
+                                Button("Use inferred type") {
+                                    model.text = ""
+                                    model.submit()
+                                }
+                            }
+                        }
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 3) {
                                 ForEach(model.types.filter { ["Struct","Union","Typedef"].contains($0.kind) }) { type in
@@ -103,20 +113,30 @@ struct Editor: View {
                 }
             } else {
                 Text(model.resultTitle).font(.headline)
-                if model.hits.isEmpty { Text("No references to display.") }
+                let rows = model.hits
+                let members = model.memberHits
+                if members != nil {
+                    Picker("Access", selection: $filter) {
+                        ForEach(AccessFilter.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }.pickerStyle(.segmented)
+                }
+                let indices = rows.indices.filter { i in
+                    guard let members else { return true }
+                    return filter.includes(members[i].reference.access)
+                }
+                if indices.isEmpty { Text("No references to display.") }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(model.hits.indices, id: \.self) { i in
-                            let row = model.hits[i]
-                            Button {
-                                let view = model.tab == .pseudo ? Subview.pseudo : .disassembly
-                                model.dismiss()
-                                model.navigate(row.address, in: view)
-                            } label: {
+                        ForEach(indices, id: \.self) { i in
+                            let row = rows[i]
+                            let hit = members?[i]
+                            Button { model.followReference(row, memberHit: hit) } label: {
                                 HStack {
                                     Text(row.address.r2Address).foregroundStyle(Ink.blue)
                                     Text(row.name)
-                                    Text(row.detail).lineLimit(1)
+                                    Text(context(row.detail, token: hit?.reference)).lineLimit(1)
                                     Spacer()
                                 }.font(Ink.mono).padding(5).background(i.isMultiple(of: 2) ? Ink.bar : Color.white)
                             }.buttonStyle(.plain)
@@ -127,6 +147,20 @@ struct Editor: View {
             }
         }.padding(18).frame(width: 680).disabled(model.saving)
             .onAppear { input = true }
+    }
+
+    private func context(_ line: String, token: VariableReference?) -> AttributedString {
+        guard let token, let range = token.range(in: line), let span = Range(range, in: line) else {
+            return AttributedString(line)
+        }
+        let prefix = line[..<span.lowerBound].drop(while: { $0.isWhitespace })
+        var context = AttributedString((prefix.count > 24 ? "…" : "") + String(prefix.suffix(24)))
+        var match = AttributedString(token.name)
+        match.backgroundColor = Color.yellow
+        match.foregroundColor = Color.black
+        context.append(match)
+        context.append(AttributedString(String(line[span.upperBound...])))
+        return context
     }
 
     private func primary(_ operation: LinuxWorkspace.Edit) -> String {

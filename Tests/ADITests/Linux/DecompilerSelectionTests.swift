@@ -1,0 +1,139 @@
+import Foundation
+import XCTest
+@testable import ADI
+
+final class DecompilerSelectionTests: XCTestCase {
+    @MainActor
+    private func workspace(kuna: Bool) -> LinuxWorkspace {
+        let model = LinuxWorkspace()
+        let main = FunctionInfo(address: 0x100, name: "main", size: 16, signature: "")
+        let helper = FunctionInfo(address: 0x200, name: "helper", size: 16, signature: "")
+        model.info = BinaryInfo(format: "ELF", arch: "arm", bits: 64, entry: main.address,
+                                functions: [main, helper], sections: [], imports: [], exports: [],
+                                symbols: [], decompilers: kuna ? [.r2ghidra, .kuna] : [.r2ghidra])
+        model.select(main.address)
+        return model
+    }
+
+    @MainActor
+    func testUnavailableDecompilerPreservesSelectionAndPreference() async {
+        let previous = DecompilerBackend.preferred
+        let model = workspace(kuna: false)
+        defer { model.close() }
+        model.activate(.pseudo)
+        model.code = DecompiledFunction(code: "arg1", lineAddresses: [0: 0x104])
+        model.select(PseudocodeSelection(variable: "arg1"), at: 0x104)
+        model.selectDecompiler(.kuna)
+        XCTAssertEqual(model.decompiler, .r2ghidra)
+        XCTAssertEqual(DecompilerBackend.preferred, previous)
+        XCTAssertEqual(model.error, DecompilerBackend.kuna.unavailableMessage)
+        XCTAssertEqual(model.code?.code, "arg1")
+        XCTAssertEqual(model.variable, "arg1")
+        XCTAssertFalse(model.loading)
+    }
+
+    @MainActor
+    func testSwitchClearsTokensAndRefreshesWithoutNavigating() async {
+        let previous = DecompilerBackend.preferred
+        let model = workspace(kuna: true)
+        defer {
+            model.close()
+            DecompilerBackend.preferred = previous
+        }
+        // No decompiler process is needed to test selection and scheduling.
+        model.selectDecompiler(.kuna)
+        XCTAssertEqual(DecompilerBackend.preferred, .kuna)
+        XCTAssertTrue(model.loadingViews.isEmpty)
+        model.activate(.pseudo)
+        model.select(PseudocodeSelection(), at: 0x104)
+        model.rename()
+        XCTAssertNil(model.edit, "An unrecognized Kuna local must not rename the caller")
+        model.setType()
+        XCTAssertNil(model.searchTask)
+        let call = VariableReference(name: "helper", line: 0, column: 0, address: 0x200, access: .read)
+        model.code = DecompiledFunction(code: "helper();", lineAddresses: [0: 0x104])
+        model.select(PseudocodeSelection(function: call), at: 0x104)
+        XCTAssertEqual(model.callee, 0x200)
+        model.rename()
+        guard case .name(let target) = model.edit else { return XCTFail("Expected a function rename") }
+        XCTAssertEqual(target.address, 0x200)
+        model.dismiss()
+        model.selectDecompiler(.r2ghidra)
+        XCTAssertNil(model.selectedCall)
+        XCTAssertNil(model.reference)
+        XCTAssertNil(model.code)
+        XCTAssertEqual(model.loadingViews, [.pseudo])
+        XCTAssertEqual(model.location, Location(address: 0x104, tab: .pseudo))
+        XCTAssertTrue(model.history.previous.isEmpty)
+    }
+
+    @MainActor
+    func testKunaNamesBelongToAnnotatedVariablesAndNotFields() async throws {
+        let previous = DecompilerBackend.preferred
+        let model = workspace(kuna: true)
+        defer {
+            model.close()
+            DecompilerBackend.preferred = previous
+        }
+        let ghidraIndex = model.memberIndex
+        model.selectDecompiler(.kuna)
+        let kunaIndex = model.memberIndex
+        XCTAssertFalse(kunaIndex === ghidraIndex)
+        let json = Data(#"""
+        {"functions":[{"address":256,"code":"void f(Stats *a0)\n{\n  int v1;\n  v1 = a0->count;\n}",
+          "tokens":[{"kind":"punctuation","text":"void f("},
+            {"kind":"type","text":"Stats *","decl":"param"},
+            {"kind":"parameter","text":"a0","decl":"param"},
+            {"kind":"punctuation","text":")\n{\n  "},
+            {"kind":"type","text":"int","decl":"local"},{"kind":"whitespace","text":" "},
+            {"kind":"variable","text":"v1","decl":"local"},
+            {"kind":"punctuation","text":";\n  "},
+            {"kind":"variable","text":"v1","address":260},{"kind":"operator","text":" = "},
+            {"kind":"parameter","text":"a0","address":260},{"kind":"operator","text":"->"},
+            {"kind":"field","text":"count","address":260},{"kind":"punctuation","text":";\n}"}
+          ]}]}
+        """#.utf8)
+        let code = try KunaOutput.decode(json, at: 0x100)
+        model.code = code
+        func click(_ token: String) {
+            let index = (code.code as NSString).range(of: token, options: .backwards).location
+            let selection = PseudocodeMapping.selection(at: index, in: code.code, onLine: 3, names: code.variables,
+                variables: code.references, members: code.memberReferences)
+            model.select(selection, at: 0x104)
+        }
+        for name in ["v1", "a0"] {
+            click(name)
+            model.rename()
+            guard case .variable(let source) = model.edit else { return XCTFail("Missing variable prompt") }
+            XCTAssertEqual(source, name)
+            model.dismiss()
+        }
+        click("count")
+        XCTAssertEqual(model.member, MemberKey(owner: "Stats", name: "count"))
+        XCTAssertEqual(model.variable, "a0")
+        model.rename()
+        XCTAssertNil(model.edit)
+        model.selectDecompiler(.r2ghidra)
+        XCTAssertFalse(model.memberIndex === kunaIndex)
+        XCTAssertNil(model.member)
+    }
+
+    @MainActor
+    func testSwitchKeepsCompanionSelectionAndResumesUnfinishedViews() async {
+        let previous = DecompilerBackend.preferred
+        let model = workspace(kuna: true)
+        defer {
+            model.close()
+            DecompilerBackend.preferred = previous
+        }
+        model.desktop.layout.place(.view(.pseudo), at: .site(.floating))
+        model.desktop.layout.place(.view(.hex), at: .site(.right))
+        let token = AssemblyToken(text: "helper", target: 0x200)
+        model.select(0x104, token)
+        model.loadingViews = [.hex, .pseudo]
+        model.selectDecompiler(.kuna)
+        XCTAssertEqual(model.tab, .disassembly)
+        XCTAssertEqual(model.operand, token)
+        XCTAssertEqual(model.loadingViews, [.pseudo, .hex])
+    }
+}

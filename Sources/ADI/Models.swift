@@ -10,7 +10,7 @@ struct BinaryInfo: Sendable {
     var imports: [SymbolRow]
     var exports: [SymbolRow]
     var symbols: [SymbolRow]
-    var hasDecompiler: Bool
+    var decompilers: Set<DecompilerBackend>
     var mappings: [ClosedRange<UInt64>] = []
     var imageBase: UInt64?
     var isARM: Bool { arch.hasPrefix("arm") || arch == "aarch64" }
@@ -268,6 +268,7 @@ struct TypeInfo: Identifiable, Hashable, Sendable {
 struct DecompiledFunction: Sendable {
     var code: String
     var lineAddresses: [Int: UInt64]
+    var kunaTargets = [TypeTarget]()
     var variables: Set<String> = []
     var declarations = [String: Range<Int>]()
     var displayOnlyTypes = Set<String>()

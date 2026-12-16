@@ -130,7 +130,7 @@ private struct QuickStart: View {
             }
             .padding(.vertical, 18)
             HStack {
-                Text("radare2  ·  r2ghidra").foregroundStyle(.secondary)
+                Text("radare2  ·  r2ghidra  ·  Kuna").foregroundStyle(.secondary)
                 Spacer()
                 Button("Clear recents") {
                     recent = nil
@@ -146,6 +146,44 @@ private struct QuickStart: View {
         .shadow(color: Color.black.opacity(0.1), radius: 16, y: 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.chrome)
+    }
+}
+
+struct DecompilerChoices: View {
+    let model: Workspace
+
+    var body: some View {
+        if let info = model.info {
+            ForEach(DecompilerBackend.allCases, id: \.self) { backend in
+                Button { model.selectDecompiler(backend) } label: {
+                    if !info.decompilers.contains(backend) {
+                        Text("\(backend.title) (unavailable)…")
+                    } else if model.decompiler == backend {
+                        Label(backend.title, systemImage: "checkmark")
+                    } else {
+                        Text(backend.title)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct DecompilerMenu: View {
+    let model: Workspace
+
+    var body: some View {
+        if let info = model.info {
+            Menu {
+                DecompilerChoices(model: model)
+            } label: {
+                Text(info.decompilers.contains(model.decompiler) ? model.decompiler.title : "Decompiler")
+            }
+            .menuStyle(.borderlessButton).controlSize(.small).fixedSize()
+            .accessibilityLabel("Decompiler")
+            .help("Choose a decompiler for Pseudocode-A (F5)")
+            .disabled(!model.active)
+        }
     }
 }
 
@@ -178,7 +216,7 @@ private struct Desktop: View {
                 Text(model.info?.format ?? "")
                 Text(model.info?.arch ?? "")
                 Text("radare2")
-                if model.info?.hasDecompiler == true { Text("r2ghidra") }
+                DecompilerMenu(model: model)
             }.font(.custom("Menlo", size: 11.5)).lineLimit(1)
                 .padding(.horizontal, 6).frame(height: 22).background(Metal())
         }
@@ -217,7 +255,7 @@ struct AnalysisInspector: View {
                 }
             }.padding()
         } else if model.loadingViews.contains(view) {
-            ProgressView(view == .pseudo ? "Decompiling…" : "Loading…").controlSize(.small)
+            ProgressView(view == .pseudo ? "Decompiling with \(model.decompiler.title)…" : "Loading…").controlSize(.small)
         } else {
             switch view {
             case .disassembly:
@@ -245,7 +283,7 @@ struct AnalysisInspector: View {
                     if model.function?.contains(destination) == true { model.select(destination, in: .pseudo) }
                 }, breakpoints: model.debugger.breakpoints, programCounter: pc,
                 action: { model.perform($0, at: $1) }, function: model.function,
-                variables: model.pseudoVariables, selectToken: { token in
+                decompiler: model.decompiler, variables: model.pseudoVariables, selectToken: { token in
                     model.selectedVariable = token.variable
                     model.selectedMember = token.member
                     model.selectedReference = token.reference
@@ -286,13 +324,15 @@ private struct ViewStatus: View {
             if view == .pseudo, !model.displayOnlyTypes.isEmpty {
                 Text("Display type only · " + model.displayOnlyTypes.sorted().joined(separator: ", "))
                     .foregroundStyle(.secondary)
-                    .help("The declaration shows your saved type. Ghidra could not propagate the full type through expressions.")
+                    .help("The declaration shows your saved type. \(model.decompiler.title) could not propagate it through expressions.")
             }
             if view == .pseudo, !model.unresolvedTypes.isEmpty {
-                Text("Unmatched type · " + model.unresolvedTypes.sorted().joined(separator: ", "))
+                let label = model.decompiler == .kuna ? "Unmatched edits" : "Unmatched type"
+                Text(label + " · " + model.unresolvedTypes.sorted().joined(separator: ", "))
                     .foregroundStyle(.orange)
             }
             Spacer(minLength: 0)
+            if view == .pseudo, model.dock.site(of: .view(.pseudo)) == .floating { DecompilerMenu(model: model) }
         }.font(.custom("Menlo", size: 12)).lineLimit(1)
             .padding(.horizontal, 5).frame(height: 20).background(Metal())
     }

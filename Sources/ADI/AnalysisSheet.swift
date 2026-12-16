@@ -308,8 +308,8 @@ struct AnalysisSheet: View {
         }
         .task(id: member) {
             guard let member else { return }
-            guard model.info?.hasDecompiler == true else {
-                error = "Member references require r2ghidra. Check the plugin installation and reopen the file."
+            guard model.info?.decompilers.contains(model.decompiler) == true else {
+                error = model.decompiler.unavailableMessage
                 return
             }
             do {

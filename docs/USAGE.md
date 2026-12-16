@@ -4,6 +4,16 @@ On **Linux and Windows**, choose **Open WordCount** if you built the sample. Use
 
 On **macOS**, choose **Sample** to inspect WordCount. Use **New** or **⌘O** to open a binary, application bundle or saved database. You can also drag a file onto the window. Open **ADI → About ADI** to check the version and build number.
 
+## Choose a decompiler
+
+Open a binary and press **F5**. Click the decompiler name at the bottom right to switch between **r2ghidra** and **Kuna**. On macOS you can also use **Options → Decompiler**. The current function refreshes in place. ADI remembers your choice across sessions and uses the available engine if your preferred one is missing. See [Kuna setup](../BUILDING.md#optional-kuna-decompiler).
+
+Kuna reads the binary locally. In either decompiler, click an argument or local in its declaration or in the function body. Press **N** to rename it, **Y** to set its C type or **X** to see its uses. Clear the name to restore the original. Choose **Use inferred type** to remove a type assignment.
+
+For example, in Kuna's WordCount `_main`, set the second argument to `char **` and name it `argv`. Kuna may combine two locals into `char *v1`. Click `v1` and press **N** to name it `inputText`. ADI updates its declaration and every use. In `count_char`, assign [WordStats](#work-with-types) as `WordStats *` to the first argument and press **X** on `digitCount` to find [reads and writes](#find-variable-and-member-references) across functions.
+
+ADI saves local names and type assignments separately for each decompiler in the analysis database. Function names and Local Types are shared. If Kuna declines a type or a change would split a local with saved edits, ADI keeps the previous assignments. Clear the affected local's edits before changing the type that produced it.
+
 ## Arrange the desktop
 
 ### Linux and Windows
@@ -63,7 +73,7 @@ The member editor previews natural C alignment, field offsets, padding and sizes
 2. Choose **WordStats** from the example above, or use **New struct…** to build a type without leaving the decompiler. **Edit…** changes a local definition. **Duplicate…** creates a local copy of a library or debug type. Saving a definition adds it to Local Types.
 3. Choose **Pointer \*** for `totals`, then **Apply**. ADI updates the prototype and decompiles the function again. Rename a field in WordStats to see the changed member access. The **Apply to** menu also offers the return value and stack locals with known storage.
 
-**Y** on a function name in pseudocode opens its C prototype. For example, in `_count_char`, click `sym._is_digit`, press **Y** and enter `bool _is_digit(unsigned char value);`. ADI shows the target’s name and address for confirmation. Choose **OK** to reanalyze the call and stay in the caller. The updated prototype applies to all callers, the function definition and Local Types. ADI saves it in the analysis database and restores it on reopen. Click the name in the declaration to edit the current function. Unresolved calls leave **Set Type** disabled.
+In r2ghidra, **Y** on a function name in pseudocode opens its C prototype. For example, in `_count_char`, click `sym._is_digit`, press **Y** and enter `bool _is_digit(unsigned char value);`. ADI shows the target’s name and address for confirmation. Choose **OK** to reanalyze the call and stay in the caller. The updated prototype applies to all callers, the function definition and Local Types. ADI saves it in the analysis database and restores it on reopen. Click the name in the declaration to edit the current function. Unresolved calls leave **Set Type** disabled.
 
 **Y** also works on register temporaries such as `iVar1`. Choose **Use inferred type** to remove the assignment. ADI identifies a temporary by its function, storage and defining instructions. If the plugin only exposes text tokens, the assignment requires matching decompiler output on reopen. Ambiguous matches are skipped and reported. A type still assigned to a temporary must be reset or replaced before the definition can be deleted.
 
@@ -121,7 +131,7 @@ In `arg1->digitCount`, press **X** on `digitCount` to find uses of that member a
 
 You can also start in **Local Types**. Select a struct or union, click a member in its layout, then press **X** or double-click the member.
 
-The first lookup decompiles functions as needed. Jump to a result or cancel at any time. Subsequent searches reuse the index until an analysis edit or file change. Only accesses that r2ghidra can associate with a named type and member are included. Identical field names on unrelated types stay separate. For untyped pointers that still show raw offsets, assign the struct with **Y** and repeat the search.
+The first lookup decompiles functions as needed. Jump to a result or cancel at any time. Subsequent searches reuse the index until you switch decompilers, edit the analysis or change files. Results include accesses that the selected decompiler can associate with a named type and member. Identical field names on unrelated types stay separate. For untyped pointers that still show raw offsets, assign the struct with **Y** in those functions and repeat the search.
 
 The parser accepts a subset of C with named types, pointers, fixed arrays and nonnegative 32-bit enum values. Define nested types separately. Preprocessor directives, function pointers, bitfields, explicit packing and C++ declarations are outside this subset. Local type dependencies are checked before applying changes.
 
@@ -181,7 +191,7 @@ The Output command line accepts a subset of read-only r2 queries. Type ? for the
 - ADI opens binaries read-only. It automatically saves names, comments, types and breakpoints in `~/Library/Application Support/ADI/Databases`. When you open a saved database or use **Save Database As**, further edits go to that file.
 - An `.adi` database contains JSON annotations and the original binary’s path, size and modification time. Keep the binary in place. ADI checks the file identity before it reruns analysis and restores annotations.
 - **Upgrading from R2IDA** — ADI copies your preferences once. If a binary has no ADI database, ADI looks for matching edits in `~/Library/Application Support/R2IDA/Databases`. You can also open a saved `.r2ida` file directly. Choose **Save Database As** to keep a separate `.adi` copy.
-- radare2 selects the architecture and recovers functions, stack variables and types. Decompiler line mapping depends on the offsets supplied by r2ghidra.
+- radare2 selects the architecture and recovers functions, stack variables and types. Line mapping depends on the addresses supplied by the selected decompiler.
 - Graphs above 1,000 blocks or 5,000 instructions fall back to linear disassembly. The linear listing shows the selected function with surrounding context, or an instruction window for very large functions. Hex pages cover up to 2 KiB. Find operates on the loaded view or filters the active table.
 - This version supports one active binary and one view of each kind. Docking uses fixed groups. The debugger launches local Mach-O executables supported by this Mac and its LLDB. Attaching to an existing process, remote debugging and disassembly of loaded system libraries are outside its scope.
 - IDA databases, IDAPython, Lumina, and IDA plug-ins are unsupported.

@@ -59,6 +59,7 @@ struct Database: Codable, Equatable {
     var stringNames: [UInt64: String]?
     var stackNames: [StackNameEdit]?
     var variableNames: [UInt64: [VariableNameEdit]]?
+    var kunaEdits: [UInt64: [KunaEdit]]?
     var comments: [UInt64: String] = [:]
     var typeEdits: TypeEdits?
     var breakpoints: Set<UInt64>?
@@ -67,6 +68,12 @@ struct Database: Codable, Equatable {
         var names = variableNames ?? [:]
         names[address] = edits.isEmpty ? nil : edits
         variableNames = names.isEmpty ? nil : names
+    }
+
+    mutating func setKunaEdits(_ edits: [KunaEdit], at address: UInt64) {
+        var saved = kunaEdits ?? [:]
+        saved[address] = edits.isEmpty ? nil : edits
+        kunaEdits = saved.isEmpty ? nil : saved
     }
 
     init(binary: URL) throws {

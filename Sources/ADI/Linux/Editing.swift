@@ -35,6 +35,7 @@ extension LinuxWorkspace {
         editError = ""
         resultTitle = ""
         hits = []
+        memberHits = nil
     }
 
     private var targetFunction: FunctionInfo? {
@@ -53,6 +54,20 @@ extension LinuxWorkspace {
 
     func rename() {
         guard !loading, !renderFailed else { return }
+        if tab == .pseudo, decompiler == .kuna {
+            // A field can carry its base variable for Y. N on the field must
+            // never rename that base or the enclosing function.
+            if member != nil {
+                error = "Select the base variable to rename it. Use Local Types to edit a struct field."
+            } else if let variable, code?.references[variable]?.isEmpty == false {
+                prompt(.variable(variable), variable)
+            } else if selectedCall?.address != nil, let target = targetFunction {
+                prompt(.name(target), target.displayName)
+            } else {
+                error = "Select a Kuna local, argument or resolved function to rename."
+            }
+            return
+        }
         if let member { prompt(.field(member), member.name) }
         else if let variable { prompt(.variable(variable), variable) }
         else if let name = stackName { prompt(.stack(name), name) }
@@ -64,9 +79,15 @@ extension LinuxWorkspace {
 
     func setType() {
         guard let function, !loading, !renderFailed else { return }
+        let kuna = tab == .pseudo && decompiler == .kuna
         let session = engine, site = address
         let variable = self.variable, stack = stackName, register = operand, target = targetFunction
         let called = selectedCall != nil
+        let kunaTargets = kuna ? code?.kunaTargets : nil
+        if kuna && (variable == nil || called || kunaTargets == nil) {
+            error = "Select a Kuna local or argument to set its type."
+            return
+        }
         searchTask?.cancel()
         searchTask = Task {
             do {
@@ -78,9 +99,12 @@ extension LinuxWorkspace {
                     item = try await session.registerTypeTarget(at: function.address,
                         selection: RegisterSelection(name: name, address: site))
                 } else if let variable, !called {
-                    let targets = try await session.typeTargets(at: function.address)
-                    guard let match = targets.first(where: { $0.name == variable }) else {
-                        throw TypeIssue("Select a variable in pseudocode.")
+                    let targets: [TypeTarget]
+                    if let kunaTargets { targets = kunaTargets }
+                    else { targets = try await session.typeTargets(at: function.address) }
+                    let matches = targets.filter { $0.name == variable }
+                    guard matches.count == 1, let match = matches.first, (match.kuna != nil) == kuna else {
+                        throw TypeIssue("Select a uniquely identified variable in pseudocode.")
                     }
                     item = match
                 } else if let target, member == nil {
@@ -91,7 +115,7 @@ extension LinuxWorkspace {
                 } else { throw TypeIssue("Select a function, variable or ARM64 register.") }
                 let list = try await session.types()
                 guard session === engine, address == site, !Task.isCancelled else { return }
-                types = list
+                updateTypes(list)
                 prompt(.assign(item), item.type)
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
@@ -116,19 +140,30 @@ extension LinuxWorkspace {
         Task {
             defer { saving = false }
             do {
-                try await apply(edit, value)
+                let start = function?.address ?? address
+                let update = try await apply(edit, value, at: start)
                 dismiss()
                 memberIndex = MemberIndex()
-                select(address)
-                render()
+                if let update { database?.setKunaEdits(update.edits, at: start) }
+                if let update, tab == .pseudo, decompiler == .kuna, function?.address == start {
+                    // The engine already decompiled and validated this exact revision.
+                    // Keep the selected occurrence so N, Y and X can be used in sequence.
+                    let refs = update.code.references[update.name] ?? []
+                    let selected = refs.first { $0.line == reference?.line && $0.column == reference?.column }
+                        ?? refs.first { $0.address == address } ?? refs.first
+                    code = update.code
+                    select(PseudocodeSelection(variable: selected?.name, reference: selected), at: address)
+                } else {
+                    select(address)
+                    render()
+                }
                 do { try persist() }
                 catch { self.error = "Could not save annotations. \(error.localizedDescription)" }
             } catch { editError = error.localizedDescription }
         }
     }
 
-    private func apply(_ edit: Edit, _ value: String) async throws {
-        let start = function?.address ?? address
+    private func apply(_ edit: Edit, _ value: String, at start: UInt64) async throws -> KunaUpdate? {
         switch edit {
         case .comment:
             try await engine.comment(at: address, text: value)
@@ -143,7 +178,7 @@ extension LinuxWorkspace {
             document = file
             log("Saved \(file.path)")
         case .name(let target):
-            guard let i = info?.functions.firstIndex(where: { $0.address == target.address }) else { return }
+            guard let i = info?.functions.firstIndex(where: { $0.address == target.address }) else { return nil }
             try await engine.rename(at: target.address, to: value)
             info?.renameFunction(i, to: value)
             database?.names[target.address] = value
@@ -157,6 +192,8 @@ extension LinuxWorkspace {
             let old = database?.stackOverride(at: start, named: name)
             let change = try await engine.renameStack(at: start, from: name, to: value.isEmpty ? old?.original ?? "" : value)
             database?.recordStackName(change)
+        case .variable(let name) where decompiler == .kuna:
+            return try await engine.renameKunaVariable(at: start, from: name, to: value)
         case .variable(let name):
             let updated = try await engine.renameVariable(at: start, from: name, to: value)
             database?.setVariableNames(updated.edits, at: start)
@@ -174,10 +211,13 @@ extension LinuxWorkspace {
             else { edits.declarations += try LocalDeclaration.parseGroup(value).map(\.source) }
             try await engine.setLocalTypes(edits.declarations)
             database?.typeEdits = edits
+        case .assign(let item) where item.kuna != nil:
+            return try await engine.setKunaType(value.isEmpty ? nil : value, on: item, at: start)
         case .assign(let item):
             try await assign(item, type: value, at: start)
         case .debug, .jump: break
         }
+        return nil
     }
 
     private func prototype(_ value: String, at target: UInt64) async throws {
@@ -239,18 +279,26 @@ extension LinuxWorkspace {
         }
         let token = operand, site = token?.target ?? callee ?? address
         resultTitle = token?.referenceTitle ?? "References to \(member?.qualifiedName ?? reference?.name ?? site.r2Address)"
-        searchTask = Task {
+        searchTask = Task { [decompiler, memberIndex] in
             do {
                 if let member, let info {
+                    if tab == .pseudo, let code, let function, !function.isImport {
+                        memberIndex.record(FunctionMembers(code, in: function), at: function.address)
+                    }
                     let owners = try await engine.memberOwners(for: member.owner)
                     try await memberIndex.search(member, in: info.functions.filter { !$0.isImport }, owners: owners,
-                        load: { try await self.engine.members(in: $0) }, update: { results in
+                        load: { try await self.engine.members(in: $0, using: decompiler) }, update: { results in
                             guard !Task.isCancelled else { return }
+                            self.memberHits = results.hits
                             self.hits = results.hits.map {
-                                SymbolRow(address: $0.reference.address ?? $0.function.address,
-                                          name: $0.function.displayName + " · " + $0.reference.access.rawValue, detail: $0.context)
+                                let function = $0.function
+                                let pc = $0.reference.address.flatMap { function.contains($0) ? $0 : nil }
+                                return SymbolRow(address: pc ?? function.address,
+                                                 name: function.displayName + " · " + $0.reference.access.rawValue,
+                                                 detail: $0.context)
                             }
                             self.resultTitle = "\(member.qualifiedName)   ·   \(results.scanned)/\(results.total) functions"
+                            if results.incomplete > 0 { self.resultTitle += "   ·   \(results.incomplete) incomplete" }
                         })
                 } else if callee == nil, let reference, let code {
                     let lines = code.code.components(separatedBy: .newlines)

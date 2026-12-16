@@ -52,6 +52,7 @@ struct PseudocodeView: NSViewRepresentable {
     var programCounter: UInt64? = nil
     var action: ((ListingAction, UInt64) -> Void)? = nil
     var function: FunctionInfo? = nil
+    var decompiler = DecompilerBackend.r2ghidra
     var variables = Set<String>()
     var selectToken: ((PseudocodeSelection) -> Void)?
     var setStructure: ((String?, Bool) -> Void)?
@@ -69,6 +70,7 @@ struct PseudocodeView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? CodeTextView else { return }
         view.followSymbol = followSymbol
+        view.decompiler = decompiler
         view.variables = variables
         view.selectToken = selectToken
         view.setStructure = setStructure
@@ -180,6 +182,7 @@ private final class CodeTextView: NSTextView {
     var action: ((ListingAction, UInt64) -> Void)?
     var jump: ((UInt64) -> Void)?
     var followSymbol: ((String) -> Void)?
+    var decompiler = DecompilerBackend.r2ghidra
     var variables = Set<String>()
     var selectToken: ((PseudocodeSelection) -> Void)?
     var setStructure: ((String?, Bool) -> Void)?
@@ -624,15 +627,20 @@ private final class CodeTextView: NSTextView {
         if listing == nil {
             contextToken = pseudocodeSelection(at: character(at: event), row: row)
             activateToken(contextToken)
+        }
+        if listing == nil, decompiler == .r2ghidra || contextToken.variable != nil {
             let contextVariable = contextToken.variable
-            let title = contextVariable.map { "Set struct type for \($0)…" } ?? "Set struct type…"
+            let command = decompiler == .kuna ? "Set type" : "Set struct type"
+            let title = contextVariable.map { "\(command) for \($0)…" } ?? "\(command)…"
             let apply = menu.addItem(withTitle: title, action: #selector(applyStructType), keyEquivalent: contextVariable == nil ? "" : "y")
             apply.target = self
             apply.keyEquivalentModifierMask = []
             menu.addItem(withTitle: "Create new struct type…", action: #selector(createStructType), keyEquivalent: "").target = self
-            let callee = contextToken.function
-            add(callee.map { "Set type for \($0.name)…" } ?? "Set function type…",
-                contextVariable == nil ? "y" : "", .setType, forToken: callee != nil)
+            if decompiler == .r2ghidra {
+                let callee = contextToken.function
+                add(callee.map { "Set type for \($0.name)…" } ?? "Set function type…",
+                    contextVariable == nil ? "y" : "", .setType, forToken: callee != nil)
+            }
             menu.addItem(.separator())
         }
         if isFollowable(address) {
@@ -650,12 +658,15 @@ private final class CodeTextView: NSTextView {
         }
         menu.addItem(.separator())
         add("Toggle breakpoint", "\u{f705}", .breakpoint)
-        if listing == nil, let name = contextToken.referenceName {
-            add("Rename \(name)…", "n", .rename, forToken: true)
-        } else if let member = operand?.member {
-            add("Rename \(member.qualifiedName)…", "n", .rename)
-        } else {
-            add("Rename…", "n", .rename)
+        if listing != nil || decompiler == .r2ghidra ||
+            (contextToken.member == nil && (contextToken.variable != nil || contextToken.function?.address != nil)) {
+            if listing == nil, let name = contextToken.referenceName {
+                add("Rename \(name)…", "n", .rename, forToken: true)
+            } else if let member = operand?.member {
+                add("Rename \(member.qualifiedName)…", "n", .rename)
+            } else {
+                add("Rename…", "n", .rename)
+            }
         }
         if listing != nil {
             if let operand, operand.target == nil, operand.member == nil, case let .assembly(lines, _, _, _, arm) = source,

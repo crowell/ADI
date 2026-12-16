@@ -36,6 +36,7 @@ final class LinuxWorkspace {
     var blocks: [BasicBlock] = []
     var instructions: [Instruction] = []
     var operand: AssemblyToken?
+    private(set) var decompiler = DecompilerBackend.r2ghidra
     var code: DecompiledFunction?
     var reference: VariableReference?
     var variable: String?
@@ -63,8 +64,10 @@ final class LinuxWorkspace {
     var editError = ""
     var saving = false
     var hits = [SymbolRow]()
+    var memberHits: [PseudocodeHit]?
     var resultTitle = ""
     var memberIndex = MemberIndex()
+    @ObservationIgnored private var pendingMemberJump: PseudocodeHit?
     @ObservationIgnored var searchTask: Task<Void, Never>?
     @ObservationIgnored private var openTask: Task<Void, Never>?
     @ObservationIgnored private var pending: R2Engine?
@@ -168,6 +171,7 @@ final class LinuxWorkspace {
                 document = source
                 let firstOpen = info == nil
                 info = loaded
+                decompiler = .selected(for: loaded)
                 history = NavigationHistory()
                 tables = [:]
                 code = nil
@@ -181,7 +185,7 @@ final class LinuxWorkspace {
                 functionFilter = ""
                 logs = []
                 log("Loaded \(path.lastPathComponent)   ·   \(loaded.format)   ·   \(loaded.arch)   ·   \(loaded.functions.count) functions")
-                log(loaded.hasDecompiler ? "radare2 analysis complete. r2ghidra loaded." : "radare2 analysis complete. Install r2ghidra for pseudocode.")
+                log(decompiler.status(in: loaded))
                 if let desktopWarning {
                     log(desktopWarning)
                     self.desktopWarning = nil
@@ -305,6 +309,7 @@ final class LinuxWorkspace {
         let previous = function?.address
         if let source { activate(source) }
         searchTask?.cancel()
+        pendingMemberJump = nil
         address = value
         operand = token
         member = token?.member
@@ -342,6 +347,14 @@ final class LinuxWorkspace {
         navigate(destination, in: isCode ? .disassembly : .hex)
     }
 
+    func followReference(_ row: SymbolRow, memberHit: PseudocodeHit?) {
+        let view = tab == .pseudo ? Subview.pseudo : .disassembly
+        dismiss()
+        navigate(row.address, in: view)
+        // A field token can point at a different instruction from the first on its line.
+        if view == .pseudo { pendingMemberJump = memberHit }
+    }
+
     func historyMove(_ forward: Bool) {
         let current = location
         if let next = history.move(from: current, forward: forward) {
@@ -351,19 +364,46 @@ final class LinuxWorkspace {
 
     func display(_ view: Subview) { navigate(address, in: view) }
 
+    func selectDecompiler(_ backend: DecompilerBackend) {
+        guard active, let info, edit == nil, resultTitle.isEmpty else { return }
+        guard info.decompilers.contains(backend) else {
+            error = backend.unavailableMessage
+            return
+        }
+        DecompilerBackend.preferred = backend
+        guard backend != decompiler else { return }
+        decompiler = backend
+        log(backend.status(in: info))
+        memberIndex = MemberIndex()
+        code = nil
+        failedViews[.pseudo] = nil
+        // Keep selections in companion panes, but discard tokens bound to
+        // the old pseudocode before the next render can accept input.
+        if tab == .pseudo { select(address) }
+        if layout.visible.contains(.pseudo) {
+            // Rendering cancels the previous batch. Resume any unfinished
+            // panes without disturbing completed splits or their scroll state.
+            render([.pseudo] + Subview.allCases.filter { $0 != .pseudo && loadingViews.contains($0) })
+        }
+    }
+
     func switchGraph() {
         graph.toggle()
         display(.disassembly)
     }
 
     func render(keeping source: Subview? = nil) {
-        guard let info else { return }
-        renderTask?.cancel()
         let visible = layout.visible
         let views = ([tab] + Subview.allCases.filter { $0 != tab && visible.contains($0) })
             .filter { $0 != source }
-        loadingViews = Set(views)
         failedViews = [:]
+        render(views)
+    }
+
+    private func render(_ views: [Subview]) {
+        guard let info else { return }
+        renderTask?.cancel()
+        loadingViews = Set(views)
         error = ""
         let site = address, start = function?.address, session = engine
         renderTask = Task {
@@ -379,6 +419,11 @@ final class LinuxWorkspace {
                 loadingViews.remove(view)
             }
         }
+    }
+
+    func updateTypes(_ list: [TypeInfo]) {
+        let names = database?.typeEdits?.localNames ?? []
+        types = list.filter { names.contains($0.name) } + list.filter { !names.contains($0.name) }
     }
 
     private func load(_ view: Subview, info: BinaryInfo, site: UInt64, start: UInt64?, session: R2Engine) async throws {
@@ -400,9 +445,18 @@ final class LinuxWorkspace {
             blocks = result
         case .pseudo:
             guard let start else { throw TypeIssue("Choose a function to decompile.") }
-            let value = try await session.decompile(at: start)
+            guard info.decompilers.contains(decompiler) else { throw TypeIssue(decompiler.status(in: info)) }
+            let value = try await session.decompile(at: start, using: decompiler)
             try Task.checkCancellation()
             code = value
+            if let hit = pendingMemberJump {
+                pendingMemberJump = nil
+                if hit.function.address == start, let key = hit.member,
+                   value.memberReferences[key]?.contains(hit.reference) == true {
+                    member = key
+                    reference = hit.reference
+                }
+            }
         case .hex:
             let base = max(info.mapping(at: site)?.lowerBound ?? 0, site & ~UInt64(15))
             let count = min(1023, (info.mapping(at: site)?.upperBound ?? site) - base) + 1
@@ -413,8 +467,7 @@ final class LinuxWorkspace {
         case .types:
             let list = try await session.types()
             try Task.checkCancellation()
-            let names = database?.typeEdits?.localNames ?? []
-            types = list.filter { names.contains($0.name) } + list.filter { !names.contains($0.name) }
+            updateTypes(list)
         case .strings:
             let list = try await session.strings()
             try Task.checkCancellation()

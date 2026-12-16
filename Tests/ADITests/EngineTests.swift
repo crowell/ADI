@@ -19,6 +19,78 @@ final class EngineTests: XCTestCase {
         return binary
     }
 
+    @MainActor
+    func testKunaLocalAndArgumentMemberXrefsAcrossFunctions() async throws {
+        guard ProcessInfo.processInfo.environment["ADI_KUNA"] != nil else {
+            throw XCTSkip("Set ADI_KUNA to test Kuna edits across functions.")
+        }
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).c")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try """
+        typedef struct { unsigned words, letters, digitCount; } Stats;
+        unsigned read_count(Stats *s) { return s->digitCount; }
+        void write_count(Stats *s, unsigned n) { s->digitCount = n; }
+        Stats *get_stats(Stats *s) { return s + 1; }
+        unsigned via_local(Stats *s) {
+            Stats *a = get_stats(s);
+            a->digitCount++;
+            return read_count(a);
+        }
+        int main(void) { Stats x[2] = {0}; write_count(x, 2); return via_local(x); }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let binary = try compileSample(source: source)
+        let engine = R2Engine()
+        defer { engine.close() }
+        let info = try await engine.open(binary)
+        let functions = try ["read_count", "write_count", "via_local"].map { suffix in
+            try XCTUnwrap(info.functions.first { $0.name.hasSuffix(suffix) })
+        }
+        let definition = "struct WordStats { unsigned int words; unsigned int letters; unsigned int digitCount; };"
+        try await engine.setLocalTypes([definition])
+        var database = try Database(binary: binary)
+        database.typeEdits = TypeEdits(declarations: [definition])
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        for (index, function) in functions.enumerated() {
+            let address = function.address
+            let targets = try await engine.kunaTargets(at: address)
+            let target = try XCTUnwrap(targets.first {
+                index == 2 ? $0.storage == .temporary : $0.kuna == .parameter(0)
+            })
+            let typed = try await engine.setKunaType("WordStats *", on: target, at: address)
+            let alias = index == 2 ? "localStats" : "stats"
+            let update = try await engine.renameKunaVariable(at: address, from: typed.name, to: alias)
+            XCTAssertTrue(update.code.code.contains("\(alias)->digitCount"), update.code.code)
+            database.setKunaEdits(update.edits, at: address)
+        }
+        do {
+            try await engine.setLocalTypes([])
+            XCTFail("Removed a type used by Kuna")
+        } catch is TypeIssue {}
+        let fresh = R2Engine()
+        defer { fresh.close() }
+        _ = try await fresh.open(binary, restoring: database)
+        var results = MemberResults()
+        try await MemberIndex().search(key, in: functions,
+            load: { try await fresh.members(in: $0, using: .kuna) },
+            update: { results = $0 })
+        XCTAssertEqual(results.incomplete, 0)
+        XCTAssertEqual(results.hits.map(\.reference.access), [.read, .write, .write, .read])
+        XCTAssertEqual(results.hits.map(\.function.address), functions.map(\.address) + [functions[2].address])
+        let address = functions[0].address
+        let saved = try await fresh.decompile(at: address, using: .kuna)
+        let argument = try XCTUnwrap(saved.kunaTargets.first { $0.name == "stats" })
+        do {
+            _ = try await fresh.setKunaType("WordStats", on: argument, at: address)
+            XCTFail("Kuna should reject a 12-byte struct in an 8-byte argument")
+        } catch {}
+        let unchanged = try await fresh.decompile(at: address, using: .kuna)
+        XCTAssertEqual(unchanged.code, saved.code)
+        let reset = try await fresh.renameKunaVariable(at: address, from: "stats", to: "")
+        XCTAssertEqual(reset.edits.count, 1)
+        XCTAssertNil(reset.edits.first?.name)
+        XCTAssertEqual(reset.edits.first?.type, "WordStats *")
+    }
+
     func testAnalysisAndNavigation() async throws {
         let binary = try compileSample()
         let engine = R2Engine()
@@ -50,7 +122,7 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(xrefs.contains { $0.address == call.address })
         let console = try await engine.query("pd 1", at: call.address)
         XCTAssertTrue(console.contains("analyze_text"))
-        XCTAssertTrue(info.hasDecompiler, "Install r2ghidra to exercise the decompiler.")
+        XCTAssertTrue(info.decompilers.contains(.r2ghidra), "Install r2ghidra to exercise the decompiler.")
         let decompiled = try await engine.decompile(at: info.entry)
         let source = decompiled.code
         let lines = source.components(separatedBy: "\n")
