@@ -274,6 +274,43 @@ final class TemporaryTypesTests: XCTestCase {
     }
 
     @MainActor
+    func testRegisterTypeFromDebugSampleDistinguishesPointerAndRenamedTemporary() async throws {
+        let (model, function) = try await prepare("dbg.count_char")
+        defer { model.closeFile() }
+        model.selectedVariable = "iVar1"
+        model.perform(.rename)
+        try await model.edit(XCTUnwrap(model.dialog), text: "isDigit")
+        model.dialog = nil
+        XCTAssertTrue(model.pseudoVariables.contains("isDigit"))
+        try await waitForPseudocode(model)
+        model.setGraphMode(true)
+        try await waitForPseudocode(model)
+        let body = model.blocks.flatMap(\.instructions)
+        let field = try XCTUnwrap(body.first { $0.pointerMember?.name == "digits" && $0.type == "load" })
+        let pointer = try await model.engine.registerTypeTarget(at: function.address,
+            selection: RegisterSelection(name: "X9", address: field.address))
+        XCTAssertEqual(pointer.name, "totals")
+        XCTAssertEqual(pointer.storage, .parameter(0))
+        let branch = try XCTUnwrap(body.first { AssemblyOperands($0, arm: true).display.hasPrefix("CBZ W0,") })
+        model.selectOperand(at: branch.address, token: AssemblyToken(text: "W0"))
+        model.perform(.setType)
+        let selection = try XCTUnwrap(model.structDialog?.register)
+        let result = try await model.engine.registerTypeTarget(at: function.address, selection: selection)
+        XCTAssertEqual(result.name, "isDigit")
+        XCTAssertEqual(result.storage, .temporary)
+        try await model.setStructure("WordStats *", on: result, in: function)
+        model.structDialog = nil
+        let fresh = try await reopen(model)
+        defer { fresh.close() }
+        let restored = try await fresh.registerTypeTarget(at: function.address, selection: selection)
+        XCTAssertEqual(restored.name, "isDigit")
+        XCTAssertEqual(restored.type, "WordStats *")
+        let code = try await fresh.decompile(at: function.address).code
+        XCTAssertNotNil(code.range(of: #"WordStats\s*\*\s*isDigit\s*;"#, options: .regularExpression))
+        XCTAssertTrue(code.contains("totals->digits"))
+    }
+
+    @MainActor
     func testRenamedRegisterKeepsXrefsAndTypeAcrossSessions() async throws {
         let (model, function) = try await prepare("dbg.count_char")
         defer { model.closeFile() }
