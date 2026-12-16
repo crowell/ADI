@@ -28,7 +28,7 @@ adi:
 	$(CXX) $(ADI_CXXFLAGS) -c "$(ADI_WORK)/core_ghidra.cpp" -o "$(ADI_WORK)/core_ghidra.o"
 	$(CXX) $(ADI_CXXFLAGS) -c "$(ADI_WORK)/CodeXMLParse.cpp" -o "$(ADI_WORK)/CodeXMLParse.o"
 	$(CXX) $(ADI_CXXFLAGS) -c SleighAsm.cpp -o "$(ADI_WORK)/SleighAsm.o"
-	@$(CXX) -shared -o "$(ADI_PLUGIN)" $(ADI_OBJECTS) "$(ADI_WORK)/core_ghidra.o" \
+	@$(CXX) -shared -Wl,-install_name,@rpath/core_ghidra.dylib -o "$(ADI_PLUGIN)" $(ADI_OBJECTS) "$(ADI_WORK)/core_ghidra.o" \
 		"$(ADI_WORK)/CodeXMLParse.o" "$(ADI_WORK)/SleighAsm.o" \
 		$(R2_LDFLAGS) $(ZLIB_LDFLAGS) $(LDFLAGS) $(ADI_CXXFLAGS)
 	codesign --force --sign - "$(ADI_PLUGIN)"

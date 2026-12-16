@@ -31,6 +31,7 @@ ifeq ($(CONFIG),release)
 endif
 	cp App/Info.plist "$(CONTENTS)/"
 	cp $(ICON_DIR)/ADI.icns $(ICON_DIR)/Assets.car .build/Examples/WordCount "$(CONTENTS)/Resources/"
+	ditto .build/Examples/WordCount.dSYM "$(CONTENTS)/Resources/WordCount.dSYM"
 ifeq ($(NATIVE_TYPES),1)
 	mkdir -p "$(CONTENTS)/PlugIns" "$(CONTENTS)/Resources/NativeLicenses"
 	cp .build/NativePlugins/core_ghidra.dylib "$(CONTENTS)/PlugIns/"
@@ -45,9 +46,15 @@ endif
 	codesign --force --sign - "$(APP)"
 	touch "$(APP)"
 
+ifeq ($(wildcard .build/Examples/WordCount.dSYM/Contents/Resources/DWARF/WordCount),)
+.PHONY: .build/Examples/WordCount
+endif
 .build/Examples/WordCount: Examples/WordCount.c Makefile
 	mkdir -p "$(@D)"
 	xcrun clang -mmacosx-version-min=14 -g -O0 -fdebug-prefix-map="$(CURDIR)"=. -fdebug-compilation-dir=. -o "$@" "$<"
+	# Keep the dSYM beside the sample, drop the linker's temporary object path.
+	xcrun strip -S "$@"
+	codesign --force --sign - "$@"
 
 # actool builds the layered catalog and the legacy icon together. macOS
 # ships Make 3.81, so force a rebuild if the second output is missing.
