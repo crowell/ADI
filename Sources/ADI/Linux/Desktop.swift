@@ -148,7 +148,7 @@ struct Desktop: View {
     private var start: some View {
         VStack(spacing: 18) {
             Text("ADI").font(.system(size: 42, weight: .bold)).foregroundStyle(Ink.blue)
-            Text("Binary analysis with radare2, r2ghidra and Kuna").font(.title3)
+            Text("Binary analysis with radare2").font(.title3)
             HStack(spacing: 12) {
                 Button("Open file…") { model.choosing = true }.keyboardShortcut("o", modifiers: .control)
                 if let sample = model.sample { Button("Open WordCount") { model.open(sample) } }
@@ -441,7 +441,7 @@ struct Desktop: View {
         let current = model.decompiler
         return Menu(info.decompilers.contains(current) ? current.title : "Decompiler") {
             Text("Pseudocode decompiler")
-            ForEach(DecompilerBackend.allCases, id: \.self) { backend in
+            ForEach(DecompilerBackend.choices(in: info), id: \.self) { backend in
                 if info.decompilers.contains(backend) {
                     Toggle(backend.title, isOn: Binding(get: { current == backend },
                         set: { _ in model.selectDecompiler(backend) }))

@@ -130,7 +130,7 @@ private struct QuickStart: View {
             }
             .padding(.vertical, 18)
             HStack {
-                Text("radare2  ·  r2ghidra  ·  Kuna").foregroundStyle(.secondary)
+                Text("radare2  ·  pdc  ·  r2ghidra  ·  Kuna").foregroundStyle(.secondary)
                 Spacer()
                 Button("Clear recents") {
                     recent = nil
@@ -154,7 +154,7 @@ struct DecompilerChoices: View {
 
     var body: some View {
         if let info = model.info {
-            ForEach(DecompilerBackend.allCases, id: \.self) { backend in
+            ForEach(DecompilerBackend.choices(in: info), id: \.self) { backend in
                 Button { model.selectDecompiler(backend) } label: {
                     if !info.decompilers.contains(backend) {
                         Text("\(backend.title) (unavailable)…")
@@ -283,7 +283,7 @@ struct AnalysisInspector: View {
                     if model.function?.contains(destination) == true { model.select(destination, in: .pseudo) }
                 }, breakpoints: model.debugger.breakpoints, programCounter: pc,
                 action: { model.perform($0, at: $1) }, function: model.function,
-                decompiler: model.decompiler, canEditFunction: { model.editableFunction($0) != nil },
+                decompiler: model.usedPDCFallback ? .pdc : model.decompiler, canEditFunction: { model.editableFunction($0) != nil },
                 variables: model.pseudoVariables, selectToken: { token in
                     model.selectedVariable = token.variable
                     model.selectedMember = token.member

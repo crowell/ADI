@@ -35,7 +35,7 @@ extension Workspace {
     }
 
     var canEditPseudocode: Bool {
-        decompiler.supportsEditing && !loadingViews.contains(.pseudo) && viewErrors[.pseudo] == nil
+        decompiler.supportsEditing && !usedPDCFallback && !loadingViews.contains(.pseudo) && viewErrors[.pseudo] == nil
     }
 
     // A Kuna spelling alone can be a local call or an unresolved import.
@@ -287,8 +287,6 @@ extension Workspace {
             guard let index = info?.functions.firstIndex(where: { $0.address == edit }) else { return }
             let name: String
             switch decompiler {
-            case .pdc:
-                throw TypeIssue("Choose r2ghidra or Kuna to rename pseudocode variables.")
             case .kuna:
                 let result = try await session.renameKunaVariable(at: edit, from: old, to: text)
                 guard session === engine else { return }
@@ -305,6 +303,8 @@ extension Workspace {
                     invalidatePrototypes()
                 }
                 refreshVariable(old, as: name, code: result.code, at: edit, using: .r2ghidra)
+            default:
+                throw TypeIssue("Choose r2ghidra or Kuna to rename pseudocode variables.")
             }
             log("Renamed \(old) to \(name) in \(info?.functions[index].displayName ?? edit.r2Address).")
         case .renameString:

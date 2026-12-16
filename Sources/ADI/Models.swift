@@ -268,6 +268,7 @@ struct TypeInfo: Identifiable, Hashable, Sendable {
 struct DecompiledFunction: Sendable {
     var code: String
     var lineAddresses: [Int: UInt64]
+    var usedPDCFallback = false
     var kunaTargets = [TypeTarget]()
     var variables: Set<String> = []
     var declarations = [String: Range<Int>]()

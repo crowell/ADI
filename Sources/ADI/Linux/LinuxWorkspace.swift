@@ -474,6 +474,7 @@ final class LinuxWorkspace {
             let value = try await session.decompile(at: start, using: decompiler)
             try Task.checkCancellation()
             code = value
+            if value.usedPDCFallback { log("\(decompiler.title) returned no code at \(start.r2Address). Using pdc.") }
             if tab == .pseudo, decompiler == .kuna, let previous = selectedCall, let target = previous.address {
                 // A prototype edit can shift the declaration or change the caller's layout.
                 // Keep recursive calls distinct from the declaration of the same function.

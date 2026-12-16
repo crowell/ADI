@@ -92,6 +92,7 @@ final class Workspace {
     var instructions = [Instruction]()
     var blocks = [BasicBlock]()
     private(set) var decompiler = DecompilerBackend.r2ghidra
+    private(set) var usedPDCFallback = false
     var pseudocode = ""
     var rawBytes = [UInt8]()
     var base: UInt64 = 0
@@ -458,6 +459,7 @@ final class Workspace {
 
     // Token ranges and pending jumps are specific to one decompiler's text.
     private func clearPseudocode() {
+        usedPDCFallback = false
         pseudocode = ""
         lineAddresses = [:]
         pseudoVariables = []
@@ -476,6 +478,8 @@ final class Workspace {
     }
 
     private func installPseudocode(_ result: DecompiledFunction, in function: FunctionInfo) {
+        usedPDCFallback = result.usedPDCFallback
+        if usedPDCFallback { log("\(decompiler.title) returned no code for \(function.displayName). Using pdc.") }
         pseudocode = result.code
         lineAddresses = result.lineAddresses
         pseudoVariables = result.variables
@@ -489,7 +493,7 @@ final class Workspace {
         variableJump = nil
         displayOnlyTypes = result.displayOnlyTypes
         unresolvedTypes = result.unresolvedTypes
-        if decompiler == .r2ghidra || !function.isImport {
+        if decompiler.supportsEditing && (decompiler == .r2ghidra || !function.isImport) {
             memberIndex.record(FunctionMembers(result, in: function), at: function.address)
         }
     }

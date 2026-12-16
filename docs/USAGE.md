@@ -6,9 +6,11 @@ On **macOS**, choose **Sample** to inspect WordCount. Use **New** or **⌘O** to
 
 ## Choose a decompiler
 
-Open a binary and press **F5**. Click the decompiler name at the bottom right to switch between **r2ghidra** and **Kuna**. On macOS you can also use **Options → Decompiler**. The current function refreshes in place. ADI remembers your choice across sessions and uses the available engine if your preferred one is missing. See [Kuna setup](../BUILDING.md#optional-kuna-decompiler).
+Open a binary and press **F5**. ADI starts with radare2’s built-in `pdc`, which works without plugins. Click the decompiler name at the bottom right to switch in place. On macOS you can also use **Options → Decompiler**.
 
-Kuna reads the binary locally. In either decompiler, click an argument or local in its declaration or in the function body. Press **N** to rename it, **Y** to set its C type or **X** to see its uses. Clear the name to restore the original. Choose **Use inferred type** to remove a type assignment.
+The menu includes decompilers that radare2 reports, such as **r2ghidra** (`pdg`), **r2dec** (`pdd`), **r2dq** (`pdq`) and **r2zword** (`pdw`). Reopen the file after installing a plugin. [Kuna](../BUILDING.md#optional-kuna-decompiler) runs separately on the local binary. ADI remembers your choice. If the preferred decompiler is missing or a radare2 plugin returns no code, ADI falls back to `pdc` without changing that preference.
+
+For editing, select **r2ghidra** or **Kuna**. In either one, click an argument or local in its declaration or in the function body. Press **N** to rename it, **Y** to set its C type or **X** to see its uses. Clear the name to restore the original. Choose **Use inferred type** to remove a type assignment.
 
 For example, in Kuna's WordCount `_main`, set the second argument to `char **` and name it `argv`. Kuna may combine two locals into `char *v1`. Click `v1` and press **N** to name it `inputText`. ADI updates its declaration and every use. In `count_char`, assign [WordStats](#work-with-types) as `WordStats *` to the first argument and press **X** on `digitCount` to find [reads and writes](#find-variable-and-member-references) across functions.
 

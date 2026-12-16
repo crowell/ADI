@@ -38,7 +38,7 @@ struct Toolbar: View {
                     if model.tab != .disassembly { model.graph = true; model.display(.disassembly) }
                     else { model.switchGraph() }
                 }
-                action("{ }", "Decompile (F5). Choose r2ghidra or Kuna in the status bar.") { model.display(.pseudo) }
+                action("{ }", "Decompile (F5). Choose a decompiler in the status bar.") { model.display(.pseudo) }
                 action("−", "Zoom out") { model.zoom = max(0.25, model.zoom / 1.15) }
                 action("+", "Zoom in") { model.zoom = min(3, model.zoom * 1.15) }
                 Divider().frame(height: 21)

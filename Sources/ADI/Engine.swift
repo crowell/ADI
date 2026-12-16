@@ -137,15 +137,13 @@ final class R2Engine: @unchecked Sendable {
     }
 
     func decompile(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) async throws -> DecompiledFunction {
-        switch backend {
-        case .pdc, .r2ghidra:
-            return try await withSession { try $0.decompile(at: address, using: backend) }
-        case .kuna:
+        if backend == .kuna {
             return try await withKuna(at: address) { session, job, inferred in
                 try session.renderKuna(job, inferred, at: address, edits: session.kunaEdits[address] ?? [],
                                        allowUnresolved: true)
             }
         }
+        return try await withSession { try $0.decompile(at: address, using: backend) }
     }
 
     private func withKuna<T: Sendable>(at address: UInt64,
@@ -383,7 +381,7 @@ final class R2Engine: @unchecked Sendable {
                 return try declaration.kunaSource(named: function.displayName, edits: session.kunaEdits[function.address] ?? [])
             }) { return saved }
         }
-        if (backend == .r2ghidra || function.isImport),
+        if (backend != .kuna || function.isImport),
            (try? FunctionDeclaration(function.displaySignature)) != nil { return function.displaySignature }
         if !function.isImport, let code = try? await decompile(at: function.address, using: backend),
            let token = code.functionReferences.values.joined().first(where: {
@@ -597,7 +595,7 @@ final class R2Engine: @unchecked Sendable {
             if !restoring, let previous {
                 edits.removeAll { edit in
                     guard case .parameter(let i) = edit.storage else { return false }
-                    guard backend == .r2ghidra, input.parameters.indices.contains(i), previous.parameters.indices.contains(i),
+                    guard backend != .kuna, input.parameters.indices.contains(i), previous.parameters.indices.contains(i),
                           input.parameters[i].name == edit.name else { return true }
                     originals[i] = previous.parameters[i].name
                     return false
@@ -813,7 +811,8 @@ private final class Session: @unchecked Sendable {
     private let output = Pipe()
     private var sections = [SectionInfo]()
     private var isARM64 = false
-    private var hasR2Ghidra = false
+    private var decompilers = Set<DecompilerBackend>()
+    private var hasR2Ghidra: Bool { decompilers.contains(.r2ghidra) }
     private var canRoutePlugins = false
     var names = [UInt64: String]()
     private(set) var stringLabels = StringLabels([])
@@ -1527,12 +1526,8 @@ private extension Session {
         return result
     }
 
-    // Keep plugin selection local to the request. Recent sandboxed r2 builds
-    // protect cmd.pdc and would silently return built-in code for every plugin.
     func pdc(_ mode: String, at address: UInt64, using backend: DecompilerBackend = .r2ghidra) -> String {
-        if backend == .pdc { return "pdc\(mode) @ \(address)" }
-        if canRoutePlugins { return "pdc\(mode) @ \(address) @e:cmd.pdc=pdg" }
-        return "pdg\(mode) @ \(address)"
+        backend.request(mode, at: address, canRoute: canRoutePlugins)
     }
 
     func ghidraXML(at address: UInt64) throws -> String {
@@ -1553,22 +1548,30 @@ private extension Session {
     }
 
     func pseudocode(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) throws -> DecompiledFunction {
-        if let result = try? json(pdc("j", at: address, using: backend)) as? Row, !result.text("code").isEmpty {
+        guard decompilers.contains(backend) else { throw EngineError(backend.unavailableMessage) }
+        if let result = try? json(pdc("j", at: address, using: backend)) as? Row,
+           !result.text("code").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if backend == .r2ghidra { return annotatedCode(result, at: address) }
             return DecompiledFunction(source: result.text("code"), annotations: result.rows("annotations"))
         }
         let source = try text(pdc("", at: address, using: backend))
-        guard !source.isEmpty, !source.hasPrefix("You need to install") else {
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !source.hasPrefix("You need to install"), !source.hasPrefix("Usage:"), !source.hasPrefix("ERROR:") else {
             throw EngineError("No pseudocode available from \(backend.title). Select an analyzed function.")
         }
         return DecompiledFunction(code: source, lineAddresses: [:])
     }
 
     func decompile(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) throws -> DecompiledFunction {
-        guard backend == .r2ghidra, hasR2Ghidra else {
-            return try pseudocode(at: address, using: .pdc)
+        let baseline: DecompiledFunction
+        do {
+            baseline = try pseudocode(at: address, using: backend)
+        } catch is EngineError where backend != .pdc {
+            var fallback = try pseudocode(at: address, using: .pdc)
+            fallback.usedPDCFallback = true
+            return fallback
         }
-        let baseline = try pseudocode(at: address)
+        guard backend == .r2ghidra else { return baseline }
         guard !temporaryTypes.isEmpty || !variableNames.isEmpty || !prototypes.isEmpty || !frameTypes.isEmpty,
               let start = try function(at: address)?.address else { return baseline }
         let needsTargets = temporaryTypes[start] != nil || variableNames[start] != nil || frameTypes[start] != nil
@@ -1844,9 +1847,10 @@ private extension Session {
         let start = main?.address ?? entry ?? functions.first?.address ?? sections.first?.address ?? 0
         isARM64 = arch == "arm64" || arch == "aarch64"
         canRoutePlugins = try text("e cmd.pdc @e:cmd.pdc=pdg") == "pdg"
-        hasR2Ghidra = try text("pdg?").contains("Ghidra")
-        var decompilers: Set<DecompilerBackend> = [.pdc]
-        if hasR2Ghidra { decompilers.insert(.r2ghidra) }
+        let registry = try? json("LDj") as? Row
+        let commands = try registry?["decompilers"] as? [String]
+            ?? text("e cmd.pdc=?").split(whereSeparator: \.isNewline).map(String.init)
+        decompilers = try DecompilerBackend.discover(commands, help: text)
         if kuna != nil { decompilers.insert(.kuna) }
         let symbols = try self.symbols("isj")
         for symbol in symbols where !symbol.name.isEmpty { names[symbol.address] = symbol.name }

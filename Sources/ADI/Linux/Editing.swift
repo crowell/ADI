@@ -72,7 +72,7 @@ extension LinuxWorkspace {
     // slot. A stale selection must never redirect N or Y to either one.
     private func canEditSelection() -> Bool {
         guard !loading, !renderFailed else { return false }
-        if tab == .pseudo, !decompiler.supportsEditing {
+        if tab == .pseudo, !decompiler.supportsEditing || code?.usedPDCFallback == true {
             error = "Choose r2ghidra or Kuna to edit pseudocode."
             return false
         }

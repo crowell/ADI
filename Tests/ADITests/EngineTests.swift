@@ -192,11 +192,24 @@ final class EngineTests: XCTestCase {
         XCTAssertFalse(code.lineAddresses.isEmpty)
         let console = try await engine.query("pdc", at: info.entry)
         XCTAssertTrue(console.contains("main"))
+        let missing = try XCTUnwrap(DecompilerBackend(command: "missingPlugin"))
+        let fallback = try await engine.decompile(at: info.entry, using: missing)
+        XCTAssertTrue(fallback.usedPDCFallback)
+        XCTAssertEqual(fallback.code, code.code)
         if info.decompilers.contains(.r2ghidra) {
             let ghidra = try await engine.decompile(at: info.entry, using: .r2ghidra)
             XCTAssertFalse(ghidra.variables.isEmpty)
             let again = try await engine.decompile(at: info.entry, using: .pdc)
             XCTAssertEqual(again.code, code.code)
+        }
+        for name in ["pdq", "pdd", "pdw"] {
+            let plugin = try XCTUnwrap(DecompilerBackend(command: name))
+            if info.decompilers.contains(plugin) {
+                let result = try await engine.decompile(at: info.entry, using: plugin)
+                XCTAssertFalse(result.usedPDCFallback, plugin.title)
+                XCTAssertFalse(result.code.isEmpty)
+                XCTAssertNotEqual(result.code, code.code)
+            }
         }
     }
 
