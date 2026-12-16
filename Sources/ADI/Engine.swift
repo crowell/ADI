@@ -1,7 +1,7 @@
 import Foundation
 #if os(Linux)
 import Glibc
-#else
+#elseif os(macOS)
 import Darwin
 #endif
 
@@ -22,7 +22,7 @@ extension Pipe {
         #if os(Linux)
         // Linux has no per-descriptor F_SETNOSIGPIPE for anonymous pipes.
         _ = signal(SIGPIPE, SIG_IGN)
-        #else
+        #elseif os(macOS)
         _ = fcntl(fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         #endif
     }
@@ -740,7 +740,7 @@ private final class Session: @unchecked Sendable {
         // r2 6.2.6 treats "--" as opening a session without a file. Pass
         // the absolute filename as one argv element, never a shell command.
         let path = url.absoluteURL.path
-        guard path.hasPrefix("/") else { throw EngineError("Choose a local binary file.") }
+        guard ExecutableSearch.isAbsolute(path) else { throw EngineError("Choose a local binary file.") }
         process.arguments = ["-Nq0S", "-e", "scr.color=0", "-e", "bin.relocs.apply=true", path]
         process.standardInput = input
         process.standardOutput = output

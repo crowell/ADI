@@ -1,0 +1,49 @@
+name: Windows
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.2.4-release
+          swift-build: 6.2.4-RELEASE
+          cache: true
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          archives: qtbase
+          cache: true
+      - name: Build native ADI and tests
+        run: |
+          swift --version
+          swift package resolve
+          . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
+          swift build --build-tests -j 4
+      - name: Test ADI with a Windows sample
+        run: |
+          . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
+          . .\Windows\Backend.ps1
+          clang -O0 Examples\WordCount.c -o .build\debug\WordCount.exe
+          if ($LASTEXITCODE) { throw 'Failed to compile WordCount' }
+          & $env:ADI_R2 -v
+          $env:ADI_SAMPLE = (Resolve-Path .build\debug\WordCount.exe).Path
+          $env:ADI_REQUIRE_DECOMPILER = '1'
+          $env:QTSWIFTUI_SCREENSHOT = "$PWD\windows.png"
+          $env:QTSWIFTUI_CAPTURE_DELAY_MS = '6000'
+          & .\.build\debug\ADI.exe --sample
+          if ($LASTEXITCODE -or !(Test-Path windows.png)) { throw 'No ADI screenshot' }
+          Remove-Item Env:QTSWIFTUI_SCREENSHOT
+          swift test --skip-build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: windows-desktop
+          path: windows.png

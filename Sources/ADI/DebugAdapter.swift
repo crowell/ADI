@@ -54,20 +54,32 @@ final class DebugAdapter {
     private var closed = false
 
     init() {
+        #if os(Windows)
+        let environment = ExecutableSearch.windowsEnvironment(ProcessInfo.processInfo.environment)
+        if let adapter = ExecutableSearch.find(["lldb-dap.exe"], in: environment) {
+            process.executableURL = adapter
+            process.currentDirectoryURL = adapter.deletingLastPathComponent()
+        }
+        process.arguments = []
+        #else
         #if os(Linux)
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         #else
         process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
         #endif
-        process.arguments = ["lldb-dap", "--repl-mode", "variable",
-                             "--pre-init-command", "settings set target.load-script-from-symbol-file false",
-                             "--pre-init-command", "settings set target.load-cwd-lldbinit false"]
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
+        process.arguments = ["lldb-dap"]
+        #endif
+        process.arguments?.append(contentsOf: [
+            "--repl-mode", "variable",
+            "--pre-init-command", "settings set target.load-script-from-symbol-file false",
+            "--pre-init-command", "settings set target.load-cwd-lldbinit false"
+        ])
         #if os(Linux)
         // Some LLDB versions default to changing the process personality even
         // with disableASLR=false in launch. Leave ASLR enabled in containers.
         process.arguments?.append(contentsOf: ["--pre-init-command", "settings set target.disable-aslr false"])
         #endif
-        process.currentDirectoryURL = URL(fileURLWithPath: "/")
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -77,6 +89,7 @@ final class DebugAdapter {
     func start() {
         sender.async { [weak self, process, output] in
             do {
+                guard process.executableURL != nil else { throw DebugError("Add lldb-dap.exe to PATH.") }
                 try process.run()
             } catch {
                 DispatchQueue.main.async { [weak self] in self?.failed(error.localizedDescription) }

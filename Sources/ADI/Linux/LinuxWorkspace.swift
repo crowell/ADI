@@ -97,11 +97,22 @@ final class LinuxWorkspace {
         return instructions.first(where: { $0.contains(address) })
     }
     var sample: URL? {
+        #if os(Windows)
+        let name = "WordCount.exe"
+        let env = ExecutableSearch.windowsEnvironment(ProcessInfo.processInfo.environment)["ADI_SAMPLE"]
+        #else
+        let name = "WordCount"
         let env = ProcessInfo.processInfo.environment["ADI_SAMPLE"]
-        let candidates: [String?] = [env, Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("WordCount").path,
-                          ".build/Examples/WordCount"]
-        return candidates.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) }
-            .map { URL(fileURLWithPath: $0) }
+        #endif
+        let sibling = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent(name)
+        let candidates = [env.map { URL(fileURLWithPath: $0) }, sibling, URL(fileURLWithPath: ".build/Examples/\(name)")]
+        return candidates.compactMap { $0 }.first { url in
+            #if os(Windows)
+            return FileManager.default.isReadableFile(atPath: url.path)
+            #else
+            return FileManager.default.isExecutableFile(atPath: url.path)
+            #endif
+        }
     }
 
     func log(_ message: String) {

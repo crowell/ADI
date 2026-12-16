@@ -31,7 +31,7 @@ extension NSAttributedString {
     }
 }
 
-#if os(Linux)
+#if os(Linux) || os(Windows)
 enum CodeStyle {}
 #endif
 

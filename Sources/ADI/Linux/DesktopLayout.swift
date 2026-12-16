@@ -35,12 +35,16 @@ struct DesktopSettings: Codable {
     }
 
     static var file: URL {
+        #if os(Windows)
+        let home = Database.supportDirectory
+        #else
         let home: URL
         if let path = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"], path.hasPrefix("/") {
             home = URL(fileURLWithPath: path, isDirectory: true)
         } else {
             home = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config")
         }
+        #endif
         return home.appending(path: "ADI/desktop.json")
     }
 

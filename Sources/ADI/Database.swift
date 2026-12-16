@@ -1,17 +1,26 @@
 import Foundation
 #if os(Linux)
 import COpenSSL
+#elseif os(Windows)
+import CWindowsCrypto
 #else
 import CryptoKit
 #endif
 
-/// Both platforms use the same digest for autosave names and local-variable
+/// All platforms use the same digest for autosave names and local-variable
 /// snapshots. Keep their byte representation independent of the provider.
 func analysisDigest(_ data: Data) -> Data {
     #if os(Linux)
     var digest = [UInt8](repeating: 0, count: Int(SHA256_DIGEST_LENGTH))
     let success = data.withUnsafeBytes { bytes in
         SHA256(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &digest) != nil
+    }
+    precondition(success, "Unable to compute the analysis digest.")
+    return Data(digest)
+    #elseif os(Windows)
+    var digest = [UInt8](repeating: 0, count: 32)
+    let success = data.withUnsafeBytes { bytes in
+        adi_sha256(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &digest)
     }
     precondition(success, "Unable to compute the analysis digest.")
     return Data(digest)
@@ -31,6 +40,12 @@ struct Database: Codable, Equatable {
             return URL(fileURLWithPath: dataHome, isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/share")
+        #elseif os(Windows)
+        let env = ExecutableSearch.windowsEnvironment(ProcessInfo.processInfo.environment)
+        if let local = env["LOCALAPPDATA"], ExecutableSearch.isAbsolute(local) {
+            return URL(fileURLWithPath: local, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appending(path: "AppData/Local")
         #else
         return .applicationSupportDirectory
         #endif
@@ -116,8 +131,8 @@ struct Database: Codable, Equatable {
         let saved = try document(at: input)
         var binary = input
         if let saved {
-            guard saved.path.hasPrefix("/") else { throw CocoaError(.fileReadCorruptFile) }
-            binary = URL(filePath: saved.path)
+            guard ExecutableSearch.isAbsolute(saved.path) else { throw CocoaError(.fileReadCorruptFile) }
+            binary = URL(fileURLWithPath: saved.path)
         } else if input.pathExtension.lowercased() == "app", let executable = Bundle(url: input)?.executableURL {
             binary = executable
         }

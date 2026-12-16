@@ -1,12 +1,17 @@
 // swift-tools-version: 5.10
 import PackageDescription
 
-#if os(Linux)
-// Keep Darwin builds entirely on the Apple SDK. QtSwiftUI and the Qt bridge
-// are Linux dependencies, and SwiftPM builds them with a Swift 6.2 toolchain.
+#if os(Linux) || os(Windows)
+// Keep Darwin builds on Apple's SwiftUI. The Qt desktop uses Swift 6.2.
+#if os(Windows)
+let qtRevision = "f998d9798bafdfe494f6d4234d3b4a4284ccb312"
+let digestProvider: Target = .target(name: "CWindowsCrypto", linkerSettings: [.linkedLibrary("bcrypt")])
+#else
+let qtRevision = "52c2c573b30c894671eb238b911fa8185c931f22"
+let digestProvider: Target = .systemLibrary(name: "COpenSSL", pkgConfig: "libcrypto", providers: [.apt(["libssl-dev"])])
+#endif
 let dependencies: [Package.Dependency] = [
-    .package(url: "https://github.com/crowell/QtSwiftUI.git",
-             revision: "52c2c573b30c894671eb238b911fa8185c931f22")
+    .package(url: "https://github.com/crowell/QtSwiftUI.git", revision: qtRevision)
 ]
 let macUI = [
     "ADIApp", "About", "Actions", "AnalysisSheet", "CodeListing", "CodeStyle", "CodeViews",
@@ -19,9 +24,9 @@ let macTests = [
     "TypeEditing", "Workspace"
 ].map { $0 + "Tests.swift" }
 let targets: [Target] = [
-    .systemLibrary(name: "COpenSSL", pkgConfig: "libcrypto", providers: [.apt(["libssl-dev"])]),
+    digestProvider,
     .executableTarget(name: "ADI", dependencies: [
-        .product(name: "SwiftUI", package: "QtSwiftUI"), "COpenSSL"
+        .product(name: "SwiftUI", package: "QtSwiftUI"), .target(name: digestProvider.name)
     ], exclude: macUI),
     .testTarget(name: "ADITests", dependencies: ["ADI"], exclude: macTests)
 ]

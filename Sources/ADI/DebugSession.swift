@@ -83,6 +83,8 @@ final class DebugSession {
         let target = binary.standardizedFileURL.resolvingSymlinksInPath()
         #if os(Linux)
         let nativeFormat = "ELF"
+        #elseif os(Windows)
+        let nativeFormat = "PE"
         #else
         let nativeFormat = "Mach-O"
         #endif
@@ -103,7 +105,7 @@ final class DebugSession {
         reason = "Starting \(target.lastPathComponent)"
         // LLDB's module base corresponds to the image header. ELF's first
         // executable segment can begin several pages after it.
-        #if os(Linux)
+        #if os(Linux) || os(Windows)
         imageBase = info.imageBase ?? info.mappings.first?.lowerBound
         #else
         let text = info.sections.first { $0.name.contains(".__TEXT.") }?.address ?? info.entry
@@ -141,7 +143,12 @@ final class DebugSession {
                 guard adapter === connection else { return }
                 let module = modules.first { row in
                     guard let path = row["path"] as? String else { return false }
-                    return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path == target.path
+                    let resolved = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+                    #if os(Windows)
+                    return resolved.caseInsensitiveCompare(target.path) == .orderedSame
+                    #else
+                    return resolved == target.path
+                    #endif
                 }
                 guard let base = module?.addressValue("addressRange") else {
                     throw DebugError("LLDB could not resolve the executable’s load address.")
