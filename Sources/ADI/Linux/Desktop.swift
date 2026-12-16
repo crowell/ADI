@@ -44,6 +44,7 @@ struct Desktop: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var preview: DockPreview?
     @FocusState private var filterFocus: Bool
+    @State private var clickedFunction: UInt64?
     @FocusState private var tableFocus: Subview?
     @FocusState private var consoleFocus: Bool
     @FocusState private var codeFocus: Subview?
@@ -180,7 +181,8 @@ struct Desktop: View {
                     }
                 }
                 .onChange(of: current, initial: true) { _, next in
-                    if let next { reader.scrollTo(next) }
+                    defer { clickedFunction = nil }
+                    if let next, next != clickedFunction { reader.scrollTo(next) }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }.background(Color.white)
@@ -188,6 +190,7 @@ struct Desktop: View {
 
     private func functionRow(_ function: FunctionInfo, active: Bool) -> some View {
         Button {
+            clickedFunction = function.address
             model.navigate(function.address, in: model.tab == .pseudo ? .pseudo : .disassembly)
         } label: {
             HStack(spacing: 6) {

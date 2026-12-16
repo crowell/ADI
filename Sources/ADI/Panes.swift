@@ -43,6 +43,12 @@ struct FunctionsPane: View {
     @State private var ascending = true
     @FocusState private var field: Bool
     @State private var showFilter = false
+    @State private var clickedFunction: UInt64?
+
+    private func open(_ function: FunctionInfo, in view: Subview) {
+        clickedFunction = function.address
+        model.navigate(to: function.address, in: view)
+    }
 
     private var filtered: [FunctionInfo] {
         var items = model.info?.functions ?? []
@@ -93,12 +99,12 @@ struct FunctionsPane: View {
                             .background(selected ? Color.tabBlue : function.isImport ? RegionKind.external.color.opacity(0.27) : .clear)
                             .id(function.id)
                             .onTapGesture {
-                                model.navigate(to: function.address, in: model.tab == .pseudo ? .pseudo : .disassembly)
+                                open(function, in: model.tab == .pseudo ? .pseudo : .disassembly)
                             }
                             .help("\(function.name)    \(function.address.r2Address)\n\(function.signature)")
                             .contextMenu {
-                                Button("Jump to function") { model.navigate(to: function.address) }
-                                Button("Decompile") { model.navigate(to: function.address, in: .pseudo) }
+                                Button("Jump to function") { open(function, in: .disassembly) }
+                                Button("Decompile") { open(function, in: .pseudo) }
                                 Button("List cross references…") { model.perform(.xrefs, at: function.address) }
                                 Divider()
                                 Button("Set type…") { model.perform(.setType, at: function.address) }
@@ -115,7 +121,9 @@ struct FunctionsPane: View {
                     if functions.isEmpty { Text(model.filter.isEmpty ? "No functions" : "No matches").foregroundStyle(.secondary) }
                 }
                 .onChange(of: current, initial: true) { _, value in
-                    if let value { proxy.scrollTo(value, anchor: .center) }
+                    // Follow other panes without moving a row under the pointer.
+                    defer { clickedFunction = nil }
+                    if let value, value != clickedFunction { proxy.scrollTo(value) }
                 }
             }
             if showFilter {
