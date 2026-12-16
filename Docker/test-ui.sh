@@ -38,16 +38,26 @@ wait_for_request() {
     exit 1
 }
 
+# xdotool returns once the keys are sent. Qt may still be updating the
+# filter and xclip exits immediately if nobody owns the selection yet.
+check_filter() {
+    xdotool key --delay 50 ctrl+a ctrl+c
+    for i in $(seq 1 50); do
+        actual=$(timeout 1 xclip -selection clipboard -o 2>/dev/null || true)
+        if [ "$actual" = "$1" ]; then return; fi
+        kill -0 "$app"
+        sleep 0.1
+    done
+    echo "$2 filter: expected '$1' on the clipboard, got '$actual'" >&2
+    exit 1
+}
+
 wait_for_request "agfj @"
 window=$(timeout 5 xdotool search --sync --onlyvisible --name '^ADI$')
 xdotool windowfocus --sync "$window" mousemove --window "$window" 680 102 click 1
 wait_for_request tfj
 xdotool mousemove --window "$window" 368 136 click 1 type --delay 60 xnyg
-xdotool key ctrl+a ctrl+c
-if [ "$(timeout 3 xclip -selection clipboard -o)" != xnyg ]; then
-    echo "Local Types filter did not keep the shortcut keys" >&2
-    exit 1
-fi
+check_filter xnyg "Local Types"
 
 : >"$home/requests"
 xdotool mousemove --window "$window" 330 102 click 1
@@ -120,11 +130,7 @@ xdotool mousemove 52 100 mousedown 1 sleep 0.1 mousemove 350 180 sleep 0.1 \
 window_count 2
 functions=$(xdotool search --onlyvisible --name '^ADI$' | grep -vx "$window")
 xdotool windowfocus "$functions" mousemove --window "$functions" 123 50 click 1 type xnygfilter
-xdotool key ctrl+a ctrl+c
-if [ "$(timeout 3 xclip -selection clipboard -o)" != xnygfilter ]; then
-    echo "The floating Functions filter did not keep the shortcut keys" >&2
-    exit 1
-fi
+check_filter xnygfilter "Floating Functions"
 xdotool key BackSpace
 xdotool mousemove 48 699 mousedown 1 sleep 0.1 mousemove 300 558 sleep 0.1 \
         mousemove 650 366 sleep 0.2 mouseup 1
@@ -143,11 +149,7 @@ xdotool mousemove --window "$functions" 58 16 mousedown 1 sleep 0.1 \
 window_count 1
 xdotool windowfocus --sync "$window" mousemove 60 137 click 1 key ctrl+a
 xdotool type --delay 40 count_char
-xdotool key ctrl+a ctrl+c sleep 0.1
-if [ "$(timeout 3 xclip -selection clipboard -o)" != count_char ]; then
-    echo "The Functions filter did not accept input after redocking" >&2
-    exit 1
-fi
+check_filter count_char "Redocked Functions"
 kill -0 "$app"
 echo "ADI UI passed: independent splits, detached Functions and Output, console input and docking"
 
