@@ -1,7 +1,7 @@
 import Foundation
 
-/// Keep the receiver and field distinct. Kuna can retype the field itself,
-/// while r2ghidra's struct picker still operates on the receiver.
+/// A field hit can retain its receiver for navigation. Member actions use the
+/// field's own type and name, even when the receiver is a named variable.
 struct PseudocodeSelection {
     var variable: String?
     var member: MemberKey?
@@ -19,8 +19,7 @@ enum PseudocodeMapping {
                           members: [MemberKey: [VariableReference]],
                           functions: [Int: [VariableReference]] = [:]) -> PseudocodeSelection {
         let field = memberHit(at: index, in: code, onLine: row, references: members)
-        // Only a resolved member can carry a base variable for Y without
-        // making a click on the field look like a rename of the base.
+        // A click on an unresolved field must not select the base variable.
         let base = variable(at: index, in: code, names: names, onLine: row, references: variables,
                             includeMembers: field != nil)
         var selection = PseudocodeSelection(variable: base, member: field?.key, reference: field?.reference)

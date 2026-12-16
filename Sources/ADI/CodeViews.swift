@@ -634,7 +634,7 @@ private final class CodeTextView: NSTextView {
         let editableCall = listing == nil && contextToken.function.map(canEditFunction) == true
         if listing == nil {
             let contextVariable = contextToken.variable
-            if decompiler == .kuna, let member = contextToken.member {
+            if let member = contextToken.member {
                 add("Set type for \(member.qualifiedName)…", "y", .setType, forToken: true)
             } else if decompiler == .r2ghidra || contextVariable != nil {
                 let command = decompiler == .kuna ? "Set type" : "Set struct type"
@@ -644,7 +644,7 @@ private final class CodeTextView: NSTextView {
                 apply.keyEquivalentModifierMask = []
                 menu.addItem(withTitle: "Create new struct type…", action: #selector(createStructType), keyEquivalent: "").target = self
             }
-            if decompiler == .r2ghidra || editableCall {
+            if contextToken.member == nil && (decompiler == .r2ghidra || editableCall) {
                 let callee = contextToken.function
                 add(callee.map { "Set type for \($0.name)…" } ?? "Set function type…",
                     contextVariable == nil ? "y" : "", .setType, forToken: callee != nil)

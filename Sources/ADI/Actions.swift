@@ -91,7 +91,7 @@ extension Workspace {
 
     var canRename: Bool { active && renameTarget(at: nil) != nil }
 
-    private func typeTarget(at explicit: UInt64?) -> (FunctionInfo, MemberKey?)? {
+    private func typeTarget(at explicit: UInt64?) -> (function: FunctionInfo, member: MemberKey?)? {
         if let explicit { return info?.function(at: explicit).map { ($0, nil) } }
         if tab == .disassembly, let operand = selectedOperand {
             if operand.member != nil {
@@ -102,8 +102,11 @@ extension Workspace {
         }
         if tab == .pseudo {
             guard canEditPseudocode else { return nil }
-            if decompiler == .kuna, let member = selectedMember {
-                guard let function, pseudoMembers[member]?.isEmpty == false else { return nil }
+            if let member = selectedMember {
+                // A field hit can also identify its base. Never redirect a
+                // stale field selection to the variable or its function.
+                guard let function, let uses = pseudoMembers[member], !uses.isEmpty,
+                      selectedReference.map({ uses.contains($0) }) ?? true else { return nil }
                 return (function, member)
             }
             if let selectedFunction { return editableFunction(selectedFunction).map { ($0, nil) } }
@@ -262,6 +265,9 @@ extension Workspace {
             }
             let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let settingType = kind == .setMemberType(key)
+            if settingType, tab == .pseudo, typeTarget(at: nil)?.member != key {
+                throw TypeIssue("Select the member again in pseudocode.")
+            }
             guard settingType || input != key.name else { return }
             guard let database else { throw CancellationError() }
             let edits = database.typeEdits ?? TypeEdits()

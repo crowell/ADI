@@ -159,28 +159,95 @@ final class LinuxEngineSmokeTests: XCTestCase {
     }
 
     @MainActor
-    func testAssemblyFieldEditsRefreshSplitPseudocodeAndPersist() async throws {
+    private func loadGhidraFields(in model: LinuxWorkspace) async throws -> (FunctionInfo, URL) {
         let binary = try compileWordCount(debugInfo: false)
         let document = binary.appendingPathExtension("adi")
         var database = try Database(binary: binary)
         database.typeEdits = TypeEdits(declarations: ["struct WordStats { int words; int letters; int digitCount; };"])
         try database.save(to: document)
+        model.open(document)
+        try await waitForDesktop(model)
+        let function = try XCTUnwrap(model.info?.functions.first { $0.displayName == "count_char" })
+        model.selectDecompiler(.r2ghidra)
+        model.select(function.address)
+        model.prompt(.prototype(function), "void count_char(WordStats *stats, int c);")
+        model.submit()
+        try await waitForDesktop(model)
+        return (function, document)
+    }
+
+    @MainActor
+    func testGhidraFieldTypeTargetsTheClickedMemberAndPersists() async throws {
         let previous = DecompilerBackend.preferred
         let model = LinuxWorkspace()
         defer {
             model.close()
             DecompilerBackend.preferred = previous
         }
-        model.open(document)
+        let (function, document) = try await loadGhidraFields(in: model)
+        model.navigate(function.address, in: .pseudo)
         try await waitForDesktop(model)
-        let info = try XCTUnwrap(model.info)
-        try XCTSkipUnless(info.isARM && info.bits == 64, "Register pointer fields require ARM64.")
-        let function = try XCTUnwrap(info.functions.first { $0.displayName == "count_char" })
-        model.selectDecompiler(.r2ghidra)
-        model.select(function.address)
-        model.prompt(.prototype(function), "void count_char(WordStats *stats, int c);")
+        let code = try XCTUnwrap(model.code)
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        let hit = try XCTUnwrap(code.memberReferences[key]?.last, code.code)
+        let lineStart = code.code.components(separatedBy: "\n").prefix(hit.line).reduce(0) { $0 + $1.utf16.count + 1 }
+        func click(_ column: Int) {
+            let selection = PseudocodeMapping.selection(at: lineStart + column, in: code.code, onLine: hit.line,
+                names: code.variables, variables: code.references, members: code.memberReferences)
+            model.select(selection, at: code.lineAddresses[hit.line] ?? function.address)
+        }
+        click(hit.column)
+        let base = try XCTUnwrap(model.variable, code.code)
+        XCTAssertEqual(model.selectedTypeField, key)
+        click(hit.column - 3) // Last character of the base in stats->digitCount.
+        model.setType()
+        await model.searchTask?.value
+        guard case .assign(let variable) = model.edit else { return XCTFail("Missing base type editor") }
+        XCTAssertEqual(variable.name, base)
+        model.dismiss()
+
+        click(hit.column)
+        model.setType()
+        await model.searchTask?.value
+        guard case .fieldType(let field) = model.edit else { return XCTFail("Missing r2ghidra member type editor") }
+        XCTAssertEqual(field, key)
+        XCTAssertEqual(model.text, "int")
+        let signature = model.database?.typeEdits?.signatures[function.address]
+        let index = model.memberIndex
+        model.text = "uint32_t"
         model.submit()
         try await waitForDesktop(model)
+        XCTAssertFalse(index === model.memberIndex)
+        XCTAssertEqual(model.selectedTypeField, key)
+        XCTAssertEqual(model.reference, model.code?.memberReferences[key]?.last)
+        XCTAssertEqual(model.variable, base)
+        XCTAssertEqual(model.database?.typeEdits?.signatures[function.address], signature)
+        XCTAssertTrue(model.types.contains { $0.name == key.owner && $0.declaration.contains("uint32_t digitCount") })
+
+        model.open(document)
+        try await waitForDesktop(model)
+        model.navigate(function.address, in: .pseudo)
+        try await waitForDesktop(model)
+        let restored = try XCTUnwrap(model.code?.memberReferences[key]?.first)
+        model.select(PseudocodeSelection(member: key, reference: restored), at: restored.address ?? function.address)
+        model.setType()
+        await model.searchTask?.value
+        guard case .fieldType(let reopened) = model.edit else { return XCTFail("Missing restored field type") }
+        XCTAssertEqual(reopened, key)
+        XCTAssertEqual(model.text, "uint32_t")
+    }
+
+    @MainActor
+    func testAssemblyFieldEditsRefreshSplitPseudocodeAndPersist() async throws {
+        let previous = DecompilerBackend.preferred
+        let model = LinuxWorkspace()
+        defer {
+            model.close()
+            DecompilerBackend.preferred = previous
+        }
+        let (_, document) = try await loadGhidraFields(in: model)
+        let info = try XCTUnwrap(model.info)
+        try XCTSkipUnless(info.isARM && info.bits == 64, "Register pointer fields require ARM64.")
         model.place(.view(.pseudo), at: .site(.right))
         try await waitForDesktop(model)
 

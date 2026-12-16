@@ -69,7 +69,7 @@ The member editor previews natural C alignment, field offsets, padding and sizes
 
 ### Apply a struct in pseudocode
 
-1. In WordCount, go to **count_char** and press **F5**. Click `totals` or `totals->digits` and press **Y**. You can also right-click a variable and choose **Set struct type**.
+1. In WordCount, go to **count_char** and press **F5**. Click `totals` in `totals->digits` and press **Y**. You can also right-click a variable and choose **Set struct type**.
 2. Choose **WordStats** from the example above, or use **New struct…** to build a type without leaving the decompiler. **Edit…** changes a local definition. **Duplicate…** creates a local copy of a library or debug type. Saving a definition adds it to Local Types.
 3. Choose **Pointer \*** for `totals`, then **Apply**. ADI updates the prototype and decompiles the function again. Rename a field in WordStats to see the changed member access. The **Apply to** menu also offers the return value and stack locals with known storage.
 
@@ -117,7 +117,7 @@ ADI follows the value at the selected instruction. Reusing that register for a d
 
 In pseudocode, click `arg1` in `count_char`, press **Y**, select `WordStats` and choose **Pointer \***. In ADI View, a direct load through `X0` now reads `LDR W8, [X0,#WordStats.digitCount]`. WordCount saves that argument across a call and reloads it into `X9`, so the field appears as `[X9,#WordStats.digitCount]` there. In the bundled sample, look for `[X9,#Counts.digits]`.
 
-In the graph or text listing, click `WordStats.digitCount` and press **N** to rename the field, **Y** to [change its type](#change-a-field-type-in-adi-view-or-kuna) or **X** to see its reads and writes. You can press **Y** immediately after renaming. Clicking `X9` selects the register separately.
+In the graph or text listing, click `WordStats.digitCount` and press **N** to rename the field, **Y** to [change its type](#change-a-field-type) or **X** to see its reads and writes. You can press **Y** immediately after renaming. Clicking `X9` selects the register separately.
 
 ADI uses r2ghidra’s instruction address for each pointer access, checks the layout, width and access direction, and keeps the raw operand whenever it cannot verify a match.
 
@@ -131,9 +131,11 @@ ADI saves local declarations and imported field name changes in the analysis dat
 
 In a call like `sym._is_digit(c)`, click the function name and press **N** to rename the called function or **X** to see its callers. Clicking the name in the function declaration targets the function you are viewing. If ADI can’t resolve a call, it leaves Rename disabled.
 
-### Change a field type in ADI View or Kuna
+### Change a field type
 
-In ADI View, click `WordStats.digitCount` or the `digitCount` part of `var_28h.digitCount`. In Kuna pseudocode, click `digitCount` in `stats->digitCount`. Press **Y** and check the owning type in the dialog. Replace the current C type with `int`, `float`, `char *` or a fixed array such as `char[16]`. Enter only the type and press **Return**.
+In r2ghidra or Kuna pseudocode, click `digitCount` in `stats->digitCount` or `stats.digitCount` and press **Y**. The dialog shows `WordStats.digitCount` and its current C type. Clicking `stats` and pressing **Y** edits the variable in this function instead.
+
+You can also start in ADI View by clicking `WordStats.digitCount` or the `digitCount` part of `var_28h.digitCount` and pressing **Y**. Enter only the new type, such as `int`, `float`, `char *` or `char[16]`, then press **Return**.
 
 ADI updates **Local Types**, refreshes any open disassembly and pseudocode panes, and rebuilds **X** references on demand. Both decompilers use the updated definition across functions. The analysis database keeps the change across sessions. Unrelated structs with a field of the same name keep their own types.
 
@@ -179,7 +181,7 @@ Use Xcode with an instruction-breakpoint capable LLDB adapter. Check availabilit
 | G | Go to a function, symbol, section or hex address. Relative hex offsets such as +10 work too |
 | X | List references to the selected operand, struct field, variable or address |
 | N | Rename the selected field, local, stack variable, argument, string label, call target or current function |
-| Y | Type an ARM64 register value, stack variable or decompiler variable, or edit a function prototype |
+| Y | Set the type of a struct field, variable or ARM64 register value, or edit a function prototype |
 | ; | Add or remove a comment |
 | ⇧F, ⇧S | Filter functions, open strings |
 | ⌘F, ⌘G, ⇧⌘G | Find in the current view, next, previous |

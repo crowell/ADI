@@ -83,8 +83,23 @@ final class TemporaryTypesTests: XCTestCase {
         XCTAssertTrue(model.pseudocode.contains("totals->digitCount = totals->digitCount"))
         let imported = try XCTUnwrap(model.database?.typeEdits?.importedMemberEdits?.first)
         let backing = MemberKey(owner: imported.owner, name: key.name)
+        // Retype through the typedef, keeping the imported layout intact.
+        model.perform(.setType)
+        let typeDialog = try XCTUnwrap(model.dialog)
+        XCTAssertEqual(typeDialog, .setMemberType(key))
+        do {
+            try await model.edit(typeDialog, text: "double")
+            XCTFail("Resized an imported field")
+        } catch is TypeIssue {}
+        XCTAssertNil(model.database?.typeEdits?.importedMemberTypes)
+        try await model.edit(typeDialog, text: "int")
+        model.dialog = nil
+        XCTAssertEqual(model.selectedMember, key)
+        XCTAssertEqual(model.database?.typeEdits?.importedMemberTypes?.first?.owner, backing.owner)
         let fresh = try await reopen(model)
         defer { fresh.close() }
+        let restoredType = try await fresh.memberType(for: key)
+        XCTAssertEqual(restoredType, "int")
         let types = try await fresh.types()
         let type = try XCTUnwrap(types.first { $0.name == backing.owner })
         XCTAssertEqual(type.members.last?.offset, 8)

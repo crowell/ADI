@@ -247,21 +247,51 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
-    func testGhidraFieldTypeActionStillTargetsTheBase() async {
+    func testGhidraFieldAndBaseHaveSeparateTypeActions() async throws {
         let model = Workspace()
         defer { model.closeFile() }
         model.info = info
         model.address = 0x1004
         model.tab = .pseudo
         let key = MemberKey(owner: "WordStats", name: "digitCount")
-        let ref = VariableReference(name: key.name, line: 1, column: 6, address: model.address, access: .read)
-        model.pseudoMembers = [key: [ref]]
-        model.selectedMember = key
-        model.selectedReference = ref
-        model.selectedVariable = "arg1"
-        model.perform(.setType)
-        XCTAssertEqual(model.structDialog?.variable, "arg1")
-        XCTAssertNil(model.dialog)
+        let base = VariableReference(name: "stats", line: 0, column: 0, address: model.address, access: .read)
+        for op in ["->", "."] {
+            let field = VariableReference(name: key.name, line: 0, column: base.name.count + op.count,
+                                          address: model.address, access: .read)
+            model.pseudocode = base.name + op + key.name
+            model.pseudoMembers = [key: [field]]
+            func click(_ column: Int) {
+                let hit = PseudocodeMapping.selection(at: column, in: model.pseudocode, onLine: 0, names: [base.name],
+                                                      variables: [base.name: [base]], members: model.pseudoMembers)
+                model.selectedMember = hit.member
+                model.selectedReference = hit.reference
+                model.selectedVariable = hit.variable
+            }
+            click(field.column + 2)
+            XCTAssertEqual(model.selectedVariable, base.name)
+            XCTAssertTrue(model.canSetType)
+            model.perform(.setType)
+            let dialog = try XCTUnwrap(model.dialog)
+            XCTAssertEqual(dialog, .setMemberType(key))
+            XCTAssertEqual(model.dialogAddress, 0x1000)
+            XCTAssertNil(model.structDialog)
+            XCTAssertNil(model.typeDialog)
+            model.selectedVariable = nil
+            XCTAssertTrue(model.canSetType, "A member reached through X can have no named base.")
+            model.selectedVariable = base.name
+            model.selectedReference = base
+            XCTAssertFalse(model.canSetType)
+            do {
+                try await model.edit(dialog, text: "int")
+                XCTFail("Accepted an obsolete field selection")
+            } catch is TypeIssue {}
+            model.dialog = nil
+            click(1)
+            model.perform(.setType)
+            XCTAssertEqual(model.structDialog?.variable, base.name)
+            XCTAssertNil(model.dialog)
+            model.structDialog = nil
+        }
     }
 
     @MainActor

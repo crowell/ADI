@@ -167,6 +167,9 @@ final class DecompilerSelectionTests: XCTestCase {
         XCTAssertNil(model.member)
         model.code = code
         click("count")
+        XCTAssertEqual(model.selectedTypeField, key, "r2ghidra uses the same field selection as Kuna")
+        XCTAssertEqual(model.variable, "a0")
+        click("a0")
         XCTAssertNil(model.selectedTypeField)
         XCTAssertEqual(model.variable, "a0")
     }

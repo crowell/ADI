@@ -802,6 +802,69 @@ final class EngineTests: XCTestCase {
     }
 
     @MainActor
+    func testGhidraFieldTypeEditsDefinitionAcrossFunctionsAndReopen() async throws {
+        let model = Workspace()
+        defer { model.closeFile() }
+        let (edit, read, reset, unrelated) = try await prepareMemberFixture(model)
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        let other = MemberKey(owner: "Other", name: key.name)
+        let before = try XCTUnwrap(model.database?.typeEdits)
+        var results = MemberResults()
+        try await model.searchMembers(key) { results = $0 }
+        let previousReset = try XCTUnwrap(results.hits.first { $0.function.address == reset.address })
+        let use = try XCTUnwrap(model.pseudoMembers[key]?.last)
+        let index = try XCTUnwrap(model.pseudocode.range(of: key.name, options: .backwards))
+        let token = PseudocodeMapping.selection(at: index.lowerBound.utf16Offset(in: model.pseudocode),
+            in: model.pseudocode, onLine: use.line, names: model.pseudoVariables,
+            variables: model.pseudoReferences, members: model.pseudoMembers)
+        XCTAssertEqual(token.variable, "arg1")
+        XCTAssertEqual(token.reference, use)
+        model.selectedVariable = token.variable
+        model.selectedMember = token.member
+        model.selectedReference = token.reference
+        model.perform(.setType)
+        let dialog = try XCTUnwrap(model.dialog)
+        XCTAssertEqual(dialog, .setMemberType(key))
+        do {
+            try await model.edit(dialog, text: "void")
+            XCTFail("Accepted an invalid field type")
+        } catch is TypeIssue {}
+        XCTAssertEqual(model.database?.typeEdits, before)
+        try await model.edit(dialog, text: "float")
+        model.dialog = nil
+        XCTAssertEqual(model.selectedVariable, token.variable)
+        XCTAssertEqual(model.selectedMember, key, model.pseudocode)
+        XCTAssertEqual(model.selectedReference, model.pseudoMembers[key]?.last)
+        XCTAssertEqual(model.variableJump?.member, key)
+        let type = try XCTUnwrap(model.types?.first { $0.name == key.owner })
+        XCTAssertTrue(type.declaration.contains("float digitCount;"), type.declaration)
+        try await model.searchMembers(key) { results = $0 }
+        let updatedReset = try XCTUnwrap(results.hits.first { $0.function.address == reset.address })
+        XCTAssertNotEqual(updatedReset.context, previousReset.context)
+        XCTAssertTrue(updatedReset.context.contains("0.0"), updatedReset.context)
+        let functions = Set(results.hits.map(\.function.address))
+        XCTAssertTrue(functions.isSuperset(of: [edit.address, read.address, reset.address]))
+        XCTAssertFalse(functions.contains(unrelated.address))
+
+        let saved = try Database.read(XCTUnwrap(model.databaseURL))
+        XCTAssertEqual(saved.typeEdits?.signatures, before.signatures)
+        let fresh = R2Engine()
+        defer { fresh.close() }
+        let opened = try await fresh.open(XCTUnwrap(model.binary), restoring: saved)
+        XCTAssertEqual(opened.warnings, [])
+        let restored = try await fresh.memberType(for: key)
+        let separate = try await fresh.memberType(for: other)
+        XCTAssertEqual(restored, "float")
+        XCTAssertEqual(separate, "unsigned int")
+        for function in [edit, read, reset, unrelated] {
+            let body = try await fresh.decompile(at: function.address)
+            let expected = function.address == unrelated.address ? other : key
+            XCTAssertNotNil(body.memberReferences[expected], body.code)
+            if function.address == edit.address { XCTAssertEqual(body.code, model.pseudocode) }
+        }
+    }
+
+    @MainActor
     func testAssemblyFieldEditsRefreshSplitPseudocodeAndSurviveReopen() async throws {
         let preference = DecompilerBackend.preferred
         let model = Workspace()

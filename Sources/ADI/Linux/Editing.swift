@@ -62,7 +62,7 @@ extension LinuxWorkspace {
             guard let operand, operand.member == member, selectedLine?.hasMemberOperand(operand) == true else { return nil }
             return member
         }
-        guard tab == .pseudo, decompiler == .kuna, let member,
+        guard tab == .pseudo, let member,
               let refs = code?.memberReferences[member], !refs.isEmpty,
               reference.map({ refs.contains($0) }) ?? true else { return nil }
         return member
@@ -76,7 +76,7 @@ extension LinuxWorkspace {
             error = "Select a struct member in ADI View."
             return false
         }
-        if tab == .pseudo, decompiler == .kuna, member != nil, selectedTypeField == nil {
+        if tab == .pseudo, member != nil, selectedTypeField == nil {
             error = "Select a struct member in the current pseudocode."
             return false
         }
@@ -260,6 +260,9 @@ extension LinuxWorkspace {
         case .field(let key), .fieldType(let key):
             if tab == .disassembly, selectedTypeField != key {
                 throw TypeIssue("Select the member again in ADI View.")
+            }
+            if tab == .pseudo, selectedTypeField != key {
+                throw TypeIssue("Select the member again in pseudocode.")
             }
             let edits = database?.typeEdits ?? TypeEdits()
             let updated: TypeEdits
