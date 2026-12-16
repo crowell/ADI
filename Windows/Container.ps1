@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $build = (Resolve-Path "$PSScriptRoot\..\.build").Path
 $bin = (swift build --show-bin-path).Trim()
+$qt = Split-Path $env:QT_PLUGIN_PATH
 $context = Join-Path $build ([guid]::NewGuid().ToString())
 try {
     New-Item -ItemType Directory "$context\platforms" | Out-Null
@@ -11,18 +12,25 @@ try {
     if (!$runtime) { throw 'Add the Swift runtime to PATH.' }
     Copy-Item "$(Split-Path $runtime)\*.dll" $context
     Copy-Item "$bin\*.dll" $context
-    Copy-Item "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT\*.dll" $context
+    $crt = Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT\*.dll"
+    if (!$crt) { throw 'Install the Visual Studio x64 C++ redistributable files.' }
+    $crt | Copy-Item -Destination $context
     foreach ($name in 'Core', 'Gui', 'Widgets') {
-        Copy-Item "$env:QT_ROOT_DIR\bin\Qt6$name.dll" $context
+        Copy-Item "$qt\bin\Qt6$name.dll" $context
     }
-    Copy-Item "$env:QT_ROOT_DIR\plugins\platforms\qoffscreen.dll" "$context\platforms"
+    Copy-Item "$qt\plugins\platforms\qoffscreen.dll" "$context\platforms"
     Copy-Item -Recurse "$build\windows-r2\radare2-6.2.6-w64" "$context\r2"
+    $crt | Copy-Item -Destination "$context\r2\bin"
     Copy-Item -Recurse "$build\windows-r2\plugins" "$context\plugins"
     docker build -t adi:windows-test $context
     if ($LASTEXITCODE) { throw 'Windows container build failed' }
 } finally {
     if (Test-Path $context) { Remove-Item -LiteralPath $context -Recurse -Force }
 }
+$probe = docker run --rm --entrypoint 'C:\ADI\r2\bin\radare2.exe' adi:windows-test -NqS -e scr.color=0 -c 'pdg?' 'C:\ADI\WordCount.exe'
+if ($LASTEXITCODE -or !($probe -match 'Ghidra')) { throw 'Container could not load r2ghidra' }
 New-Item -ItemType Directory -Force "$build\captures" | Out-Null
-docker run --rm --mount "type=bind,source=$build\captures,target=C:\captures" adi:windows-test
-if ($LASTEXITCODE -or !(Test-Path "$build\captures\desktop.png")) { throw 'Container smoke test failed' }
+$capture = [guid]::NewGuid().ToString() + '.png'
+docker run --rm --mount "type=bind,source=$build\captures,target=C:\captures" --env "QTSWIFTUI_SCREENSHOT=C:\captures\$capture" adi:windows-test
+if ($LASTEXITCODE -or !(Test-Path "$build\captures\$capture")) { throw 'Container smoke test failed' }
+Move-Item -Force "$build\captures\$capture" "$build\captures\desktop.png"
