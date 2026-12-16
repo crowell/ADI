@@ -4,7 +4,7 @@ import PackageDescription
 #if os(Linux) || os(Windows)
 // Keep Darwin builds on Apple's SwiftUI. The Qt desktop uses Swift 6.2.
 #if os(Windows)
-let qtRevision = "f998d9798bafdfe494f6d4234d3b4a4284ccb312"
+let qtRevision = "c630af1c6518e4be9b7481618fe7b643678a7c78"
 let digestProvider: Target = .target(name: "CWindowsCrypto", linkerSettings: [.linkedLibrary("bcrypt")])
 #else
 let qtRevision = "52c2c573b30c894671eb238b911fa8185c931f22"

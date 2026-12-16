@@ -25,9 +25,10 @@ jobs:
         run: |
           swift --version
           swift package resolve
+          if ($LASTEXITCODE) { throw 'Could not resolve dependencies' }
           . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
           swift build --build-tests -j 4
-      - name: Test ADI with a Windows sample
+      - name: Render ADI on the Windows desktop
         run: |
           . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
           . .\Windows\Backend.ps1
@@ -35,15 +36,31 @@ jobs:
           if ($LASTEXITCODE) { throw 'Failed to compile WordCount' }
           & $env:ADI_R2 -v
           $env:ADI_SAMPLE = (Resolve-Path .build\debug\WordCount.exe).Path
-          $env:ADI_REQUIRE_DECOMPILER = '1'
+          "ADI_R2=$env:ADI_R2" >> $env:GITHUB_ENV
+          "ADI_SAMPLE=$env:ADI_SAMPLE" >> $env:GITHUB_ENV
+          "R2_LIBR_PLUGINS=$env:R2_LIBR_PLUGINS" >> $env:GITHUB_ENV
+          "SLEIGHHOME=$env:SLEIGHHOME" >> $env:GITHUB_ENV
           $env:QTSWIFTUI_SCREENSHOT = "$PWD\windows.png"
           $env:QTSWIFTUI_CAPTURE_DELAY_MS = '6000'
           & .\.build\debug\ADI.exe --sample
           if ($LASTEXITCODE -or !(Test-Path windows.png)) { throw 'No ADI screenshot' }
-          Remove-Item Env:QTSWIFTUI_SCREENSHOT
+      - name: Verify database, layout, disassembly and decompilation
+        timeout-minutes: 5
+        env:
+          ADI_REQUIRE_DECOMPILER: '1'
+        run: |
+          . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
           swift test --skip-build
+      - name: Run ADI in a Windows container
+        if: always() && hashFiles('windows.png') != ''
+        run: |
+          . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
+          .\Windows\Container.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: windows-desktop
-          path: windows.png
+          path: |
+            windows.png
+            .build/captures/desktop.png
+          include-hidden-files: true
