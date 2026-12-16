@@ -388,7 +388,8 @@ struct AnalysisSheet: View {
     var shortcuts: some View {
         Grid(alignment: .leading, horizontalSpacing: 26, verticalSpacing: 7) {
             key("⌘O", "Open a binary or application")
-            key("⌘S", "Save an analysis database")
+            key("⌘S", "Save a radare2 project")
+            key("⇧⌘S", "Save an ADI database")
             key("Space", "Switch graph and text views")
             key("F5", "Decompile the current function")
             key("Tab", "Switch disassembly and pseudocode")

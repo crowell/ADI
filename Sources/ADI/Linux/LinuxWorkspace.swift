@@ -166,9 +166,7 @@ final class LinuxWorkspace {
         pending = session
         openTask = Task {
             do {
-                let (path, edits, source) = try await Task.detached { try Database.open(url) }.value
-                try Task.checkCancellation()
-                let (loaded, strings, warnings) = try await session.open(path, restoring: edits)
+                let (path, edits, source, loaded, strings, warnings) = try await session.openDocument(url)
                 try Task.checkCancellation()
                 renderTask?.cancel()
                 engine.close()
@@ -543,16 +541,16 @@ final class LinuxWorkspace {
         }
     }
 
-    func persist() throws {
-        if let document { try database?.save(to: document) }
-        else { try database?.saveLocal() }
-    }
-
     func toggleBreakpoint() {
         guard active else { return }
         debugger.toggleBreakpoint(address)
         database?.breakpoints = debugger.breakpoints
-        do { try persist() } catch { self.error = error.localizedDescription }
+        guard let database else { return }
+        Task { [engine, document] in
+            do { try await engine.persist(database, to: document) }
+            catch where engine === self.engine { self.error = error.localizedDescription }
+            catch { }
+        }
     }
 
     func query() {

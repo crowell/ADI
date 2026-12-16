@@ -10,7 +10,7 @@ extension LinuxWorkspace {
             switch self {
             case .jump: "Jump to address or name"
             case .comment: "Edit comment"
-            case .save: "Save database as"
+            case .save: "Save as radare2 project (.rprj) or ADI database (.adi)"
             case .debug: "Run this program under LLDB?"
             case .name(let function): "Rename \(function.displayName)"
             case .prototype(let function): "Set prototype for \(function.displayName)"
@@ -229,7 +229,8 @@ extension LinuxWorkspace {
                     select(address)
                     render()
                 }
-                do { try persist() }
+                if case .save = edit { return }
+                do { if let database { try await engine.persist(database, to: document) } }
                 catch { self.error = "Could not save annotations. \(error.localizedDescription)" }
             } catch { editError = error.localizedDescription }
         }
@@ -242,11 +243,17 @@ extension LinuxWorkspace {
             database?.comments[address] = value.isEmpty ? nil : value
         case .save:
             let file = URL(fileURLWithPath: value).standardizedFileURL
-            guard file.pathExtension == "adi", file != binary else { throw TypeIssue("Choose a new .adi file.") }
+            guard let database else { throw CancellationError() }
             guard file == document || !FileManager.default.fileExists(atPath: file.path) else {
                 throw TypeIssue("That file exists. Choose another name.")
             }
-            try database?.save(to: file)
+            let previous = engine
+            let writer = try await previous.saveAs(file, edits: database)
+            guard !closing, previous === engine, self.database == database else { throw CancellationError() }
+            if writer !== previous {
+                engine = writer
+                previous.close()
+            }
             document = file
             log("Saved \(file.path)")
         case .name(let target):

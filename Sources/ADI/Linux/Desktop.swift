@@ -541,7 +541,7 @@ struct Desktop: View {
 extension LinuxWorkspace {
     func saveAs() {
         let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(binary?.lastPathComponent ?? "analysis")
-        prompt(.save, document?.path ?? file.appendingPathExtension("adi").path)
+        prompt(.save, document?.path ?? file.appendingPathExtension(NativeProject.fileExtension).path)
     }
 
     func run() {

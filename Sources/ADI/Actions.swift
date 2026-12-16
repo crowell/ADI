@@ -346,13 +346,12 @@ extension Workspace {
             refresh()
         default: return
         }
-        do { try persistEdits() }
+        do { try await persistEdits() }
         catch { failure = "Unable to save annotations.\n" + error.localizedDescription }
     }
 
-    func persistEdits() throws {
-        if let databaseURL { try database?.save(to: databaseURL) }
-        else { try database?.saveLocal() }
+    func persistEdits() async throws {
+        if let database { try await engine.persist(database, to: databaseURL) }
     }
 
     func find() {

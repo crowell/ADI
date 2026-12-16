@@ -20,6 +20,7 @@ final class Workspace {
     var database: Database?
     var databaseURL: URL?
     var opening: URL?
+    var savingProject = false
     var failure: String?
     var recents = UserDefaults.standard.stringArray(forKey: "recentFiles") ?? []
     var logs: [String] = []
@@ -118,7 +119,7 @@ final class Workspace {
     var function: FunctionInfo? { info?.function(at: address) }
     var section: SectionInfo? { info?.section(at: address) }
     var location: Location { Location(address: address, tab: tab) }
-    var active: Bool { info != nil && opening == nil }
+    var active: Bool { info != nil && opening == nil && !savingProject }
     var bits: Int { info?.bits ?? 64 }
 
     @ObservationIgnored var engine = R2Engine()
@@ -134,7 +135,7 @@ final class Workspace {
 
     func chooseFile() {
         let panel = NSOpenPanel()
-        panel.title = "Disassemble a new file"
+        panel.title = "Open Binary, Project or Database"
         panel.prompt = "Open"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -143,7 +144,7 @@ final class Workspace {
     }
 
     func open(_ input: URL) {
-        guard input.isFileURL else { return }
+        guard input.isFileURL, !savingProject else { return }
         cancelOpen()
         let newEngine = R2Engine()
         pending = newEngine
@@ -152,9 +153,7 @@ final class Workspace {
         dialog = nil
         loadTask = Task {
             do {
-                let (url, edits, documentURL) = try await Task.detached { try Database.open(input) }.value
-                try Task.checkCancellation()
-                let (loaded, restoredStrings, warnings) = try await newEngine.open(url, restoring: edits)
+                let (url, edits, documentURL, loaded, restoredStrings, warnings) = try await newEngine.openDocument(input)
                 let navigation = await Task.detached { [loaded] in AddressScale(info: loaded) }.value
                 try Task.checkCancellation()
                 closeFile()
@@ -189,7 +188,7 @@ final class Workspace {
                     log("Database: \(nameCount) \(nameLabel), \(edits.comments.count) \(commentLabel).")
                 }
                 warnings.forEach(log)
-                log("The initial autoanalysis has been finished.")
+                log(NativeProject.matches(input) ? "Loaded project \(input.path)" : "The initial autoanalysis has been finished.")
                 refresh()
             } catch {
                 newEngine.close()
@@ -252,19 +251,35 @@ final class Workspace {
         tab = .disassembly
     }
 
-    func saveAs() {
-        guard let database, let binary else { return }
+    func saveAs(legacy: Bool = false) {
+        guard active, let binary else { return }
         let panel = NSSavePanel()
-        panel.title = "Save database as"
-        panel.allowedContentTypes = [UTType(Database.typeIdentifier) ?? UTType(filenameExtension: Database.fileExtension) ?? .json]
-        panel.nameFieldStringValue = binary.lastPathComponent + "." + Database.fileExtension
+        let suffix = legacy ? Database.fileExtension : NativeProject.fileExtension
+        let identifier = legacy ? Database.typeIdentifier : NativeProject.typeIdentifier
+        panel.title = legacy ? "Save ADI Database As" : "Save radare2 Project As"
+        panel.allowedContentTypes = [UTType(identifier) ?? UTType(filenameExtension: suffix) ?? .data]
+        panel.nameFieldStringValue = binary.lastPathComponent + "." + suffix
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            guard url.standardizedFileURL.resolvingSymlinksInPath() != binary else { throw CocoaError(.fileWriteFileExists) }
-            try database.save(to: url)
-            databaseURL = url
-            log("Saved analysis database to \(url.path)")
-        } catch { failure = error.localizedDescription }
+        Task {
+            do { try await saveDocument(to: url) }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
+    func saveDocument(to url: URL) async throws {
+        guard active, let database else { return }
+        savingProject = true
+        defer { savingProject = false }
+        let previous = engine
+        let writer = try await previous.saveAs(url, edits: database)
+        guard previous === engine, self.database == database else { throw CancellationError() }
+        databaseURL = url
+        if writer !== previous {
+            engine = writer
+            previous.close()
+            refresh()
+        }
+        log("Saved \(url.path)")
     }
 
     func log(_ message: String) {

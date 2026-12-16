@@ -89,6 +89,58 @@ final class NativeProjectTests: XCTestCase {
         XCTAssertThrowsError(try NativeProject(file))
     }
 
+    @MainActor
+    func testDesktopSaveAsAndAutosaveBothFormats() async throws {
+        let (binary, project) = try fixture()
+        let legacy = binary.appendingPathExtension("adi")
+        #if os(macOS)
+        let model = Workspace()
+        defer { model.closeFile() }
+        let info = try await model.engine.open(binary)
+        model.binary = binary
+        model.info = info
+        model.database = try Database(binary: binary)
+        model.address = info.entry
+        model.dialogAddress = info.entry
+        try await model.saveDocument(to: project)
+        XCTAssertEqual(model.databaseURL, project)
+        try await model.edit(.comment, text: "native comment")
+        try await model.saveDocument(to: legacy)
+        try await model.edit(.comment, text: "ADI comment")
+        XCTAssertNil(model.failure)
+        #else
+        let model = LinuxWorkspace(desktopURL: binary.appendingPathExtension("json"))
+        defer { model.close() }
+        func waitForSave() async throws {
+            for _ in 0..<500 where model.saving || model.opening != nil || model.loading {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertFalse(model.saving)
+            XCTAssertEqual(model.error, "")
+            XCTAssertEqual(model.editError, "")
+        }
+        model.open(binary)
+        try await waitForSave()
+        let info = try XCTUnwrap(model.info)
+        model.saveAs()
+        XCTAssertTrue(model.text.hasSuffix(".rprj"))
+        model.text = project.path
+        model.submit()
+        try await waitForSave()
+        XCTAssertEqual(model.document, project)
+        for (edit, text) in [(LinuxWorkspace.Edit.comment, "native comment"), (.save, legacy.path), (.comment, "ADI comment")] {
+            model.prompt(edit, text)
+            model.submit()
+            try await waitForSave()
+        }
+        #endif
+        XCTAssertEqual(try Database.read(legacy).comments[info.entry], "ADI comment")
+        let reader = R2Engine()
+        defer { reader.close() }
+        let opened = try await reader.openDocument(project)
+        XCTAssertEqual(opened.edits.comments[info.entry], "native comment")
+    }
+
     func testCorruptProjectCannotOverwriteInputOrBecomeBinary() async throws {
         let (binary, file) = try fixture()
         let initial = try Data(contentsOf: binary)

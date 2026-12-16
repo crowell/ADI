@@ -21,7 +21,20 @@
             <key>public.filename-extension</key><array><string>adi</string><string>r2ida</string></array>
         </dict>
     </dict></array>
+    <key>UTImportedTypeDeclarations</key><array><dict>
+        <key>UTTypeIdentifier</key><string>org.radare.rprj</string>
+        <key>UTTypeDescription</key><string>radare2 Project</string>
+        <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+        <key>UTTypeTagSpecification</key><dict>
+            <key>public.filename-extension</key><array><string>rprj</string></array>
+        </dict>
+    </dict></array>
     <key>CFBundleDocumentTypes</key><array><dict>
+        <key>CFBundleTypeName</key><string>radare2 Project</string>
+        <key>LSItemContentTypes</key><array><string>org.radare.rprj</string></array>
+        <key>CFBundleTypeRole</key><string>Editor</string>
+        <key>LSHandlerRank</key><string>Alternate</string>
+    </dict><dict>
         <key>CFBundleTypeName</key><string>ADI Analysis Database</string>
         <key>LSItemContentTypes</key><array><string>dev.adi.analysis-database</string></array>
         <key>CFBundleTypeRole</key><string>Editor</string>

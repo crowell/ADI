@@ -13,12 +13,15 @@ struct MainView: View {
             } else {
                 QuickStart(model: model)
             }
-            if let input = model.opening {
+            if model.savingProject {
+                Color.black.opacity(0.18).ignoresSafeArea()
+                ProgressView("Saving project…").padding(28).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            } else if let input = model.opening {
                 Color.black.opacity(0.18).ignoresSafeArea()
                 VStack(spacing: 16) {
                     ProgressView()
-                    Text("Analyzing \(input.lastPathComponent)").font(.headline).lineLimit(1)
-                    Text("Running radare2 autoanalysis…").foregroundStyle(.secondary)
+                    Text(input.lastPathComponent).font(.headline).lineLimit(1)
+                    Text(NativeProject.matches(input) ? "Loading radare2 project…" : "Running radare2 autoanalysis…").foregroundStyle(.secondary)
                     Button("Cancel") { model.cancelOpen() }.keyboardShortcut(.cancelAction)
                 }
                 .padding(28).frame(width: 360).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))

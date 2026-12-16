@@ -88,7 +88,7 @@ struct WorkspaceToolbar: View {
         HStack(spacing: 2) {
             Grip()
             IconButton("folder.fill", "Open file (⌘O)", color: .orange) { model.chooseFile() }
-            IconButton("externaldrive.fill", "Save database as… (⌘S)", color: teal) { model.saveAs() }
+            IconButton("externaldrive.fill", "Save radare2 project as… (⌘S)", color: teal) { model.saveAs() }
             Grip()
             IconButton("arrowshape.backward.fill", "Jump back (Esc)", color: .orange) { model.move(forward: false) }
                 .disabled(model.history.previous.isEmpty)

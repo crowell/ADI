@@ -22,9 +22,9 @@ struct Toolbar: View {
         }
         return HStack(spacing: compact ? 2 : 4) {
             Text("ADI").font(.system(size: 17, weight: .bold)).foregroundStyle(Ink.blue).padding(.trailing, 6)
-            action("Open", "Open binary or database (Ctrl+O)") { model.choosing = true }.disabled(debug.active)
+            action("Open", "Open binary, project or database (Ctrl+O)") { model.choosing = true }.disabled(debug.active)
             if model.active {
-                action("Save", "Save database as (Ctrl+S)") { model.saveAs() }
+                action("Save", "Save project or database as (Ctrl+S)") { model.saveAs() }
                 Divider().frame(height: 21)
                 action("←", "Back (Esc)") { model.historyMove(false) }.disabled(model.history.previous.isEmpty)
                 action("→", "Forward") { model.historyMove(true) }.disabled(model.history.next.isEmpty)
