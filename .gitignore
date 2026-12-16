@@ -1,0 +1,12 @@
+.build/
+.swiftpm/
+.DS_Store
+DerivedData/
+*.xcuserstate
+xcuserdata/
+dist/
+*.adi
+*.r2ida
+*.dSYM/
+.env
+.env.*

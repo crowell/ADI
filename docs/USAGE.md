@@ -1,0 +1,161 @@
+# Using ADI
+
+Choose **Sample** to inspect the bundled WordCount example. Use **New** or **⌘O** to open a binary, application bundle or saved database. You can also drag a file onto the window.
+
+Open **ADI → About ADI** to check the running version and build number.
+
+## Arrange the desktop
+
+In **ADI View-A**, press **F5** on a function, then **⇧⌘D** to float **Pseudocode-A**. You can keep the graph in the main window and move the C listing to another display. Select a different function to follow it in both views. The hex view shares the same selection down to the individual byte.
+
+- Drag an editor tab or pane title to a highlighted edge. Each side has an upper and lower group. The bottom spans the window. Drop an editor over the top middle to put it back on the main tab bar. Drop in the middle or outside the workspace to float.
+- Right-click the title or tab for **Dock to**. Drag the internal pane header when docking a floating window. The macOS title bar moves the window normally.
+- Double-click a pane header or use the overlapping windows button to float or redock. The red macOS close button returns a floating pane to its previous group. The small × in the pane header hides it.
+- Drag the dividers to resize groups. **Window → Save Desktop** saves the tabs, placements, pane sizes, debugger panes and display options for future sessions. **Restore Default Desktop** clears that saved layout. Floating window frames use macOS window autosave.
+
+## Work with types
+
+Open **Local Types** with **⇧F1**. Press **⌃I** to add a type and **⌃E** to edit the selected local type or duplicate a supported library declaration. The **Struct** and **Enum** tabs let you add, reorder and remove members. Use **Create union** for overlapping fields or **Count** for fixed arrays. A structure with a specified byte size and no members becomes a byte array field. Switch to **Declaration** to inspect the generated C or paste a definition.
+
+Choose **Edit → Parse Declarations** to add several types together. For example, try these declarations in the sample database.
+
+~~~c
+typedef unsigned int Counter;
+struct WordStats {
+    Counter words;
+    Counter letters;
+    Counter digitCount;
+};
+enum OutputStyle { Summary = 0, Detailed = 1 };
+~~~
+
+The member editor previews natural C alignment, field offsets, padding and sizes. Its row menus can insert members, duplicate a field or add explicit padding. The Local Types detail pane shows radare2’s saved layout. Array and nested structure offsets and trailing padding can differ from the preview.
+
+### Apply a struct in pseudocode
+
+1. In WordCount, go to **count_char** and press **F5**. Click `totals` or `totals->digits` and press **Y**. You can also right-click a variable and choose **Set struct type**.
+2. Choose **WordStats** from the example above, or use **New struct…** to build a type without leaving the decompiler. **Edit…** changes a local definition. **Duplicate…** creates a local copy of a library or debug type. Saving a definition adds it to Local Types.
+3. Choose **Pointer \*** for `totals`, then **Apply**. ADI updates the prototype and decompiles the function again. Rename a field in WordStats to see the changed member access. The **Apply to** menu also offers the return value and stack locals with known storage.
+
+**Y** on a function name in pseudocode opens its C prototype. For example, in `_count_char`, click `sym._is_digit`, press **Y** and enter `bool _is_digit(unsigned char value);`. ADI shows the target’s name and address for confirmation. Choose **OK** to reanalyze the call and stay in the caller. The updated prototype applies to all callers, the function definition and Local Types. ADI saves it in the analysis database and restores it on reopen. Click the name in the declaration to edit the current function. Unresolved calls leave **Set Type** disabled.
+
+**Y** also works on register temporaries such as `iVar1`. Choose **Use inferred type** to remove the assignment. ADI identifies a temporary by its function, storage and defining instructions. If the plugin only exposes text tokens, the assignment requires matching decompiler output on reopen. Ambiguous matches are skipped and reported. A type still assigned to a temporary must be reset or replaced before the definition can be deleted.
+
+For compatible types the private plugin runs Ghidra’s analysis again with the selected local type. Pointers keep the recovered register width. If the decompiler cannot propagate the full assignment, for example when a struct exceeds the recovered width, **Display type only** identifies the affected declaration. In that case expressions retain their inferred semantics.
+
+### Rename an argument or local
+
+In pseudocode, click an argument in the signature or any use in the body. Press **N**, type `stats` and press **Return**. For example, `arg1->digitCount` becomes `stats->digitCount`. The new name also appears in the function signature, **X** references and **Y** type picker. Right-clicking the variable offers the same rename action. Clear the name and press **Return** to restore the inferred name.
+
+Each name is local to one function and saved with the analysis database. ADI matches arguments by position, stack locals by slot and register temporaries by their decompiler identity. When only text annotations are available, a temporary requires the same decompiler output on reopen. These are ADI display names. The input file and raw radare2 symbols stay unchanged.
+
+### Name and type a stack variable in ADI View
+
+In graph or linear view, click `var_10h` in an operand and press **N**. You can also select the variable in the graph’s frame list. Enter a unique name such as `savedFrame` and press **Return**. Press **X** on the new name to see its uses. Clear the name and press **Return** to restore the original.
+
+ADI updates radare2’s in-memory stack frame and saves the function, base register, offset and names with the database. Other functions keep their own names. The decompiler can reuse a frame name when it recognizes the same slot. For a separately recovered local, use **N** in pseudocode.
+
+Click a stack operand or its graph declaration and press **Y**. Check the name and location in **Apply to**, select a struct or union, and choose **Value**, **Pointer \*** or **Pointer \*\***. You can create or edit a definition in the same sheet. **Apply** updates the graph, linear listing and pseudocode. The assignment follows the slot through renames and reopens. Press **Y** again and choose **Use inferred type** to clear it.
+
+In the ARM64 WordCount example, try `totals` in `count_words` (often `var_28h` without debug symbols). The picker shows which decompiler local shares its storage. Ghidra can use the assigned type to recover member accesses. If the type overlaps protected slots or cannot propagate, **Display type only** marks the declaration. In `main`, `var_10h` holds the saved frame and link registers. With no corresponding C local, ADI records the type in a **Stack frame** comment in pseudocode.
+
+### Read struct fields in ADI View
+
+Select `var_28h`, press **Y**, and apply `WordStats` as a **Value**. If `digitCount` is eight bytes into the struct, the load and store at `[SP, 0x30]` now show `[var_28h.digitCount]` in the graph and linear listing. This works even when radare2 gave the field its own name, such as `var_30h`. With the bundled sample’s debug symbols, look for `[totals.digits]`.
+
+Click **var_28h** to rename it with **N**, change its type with **Y**, or list local uses with **X**. Click **digitCount** to rename the field across the type with **N** or search its pseudocode references with **X**. ADI uses the saved layout and names each time it opens a database.
+
+ADI labels direct ARM64 loads and stores and size-qualified x86 stack accesses at known field offsets. A stack slot holding a pointer still displays its own name. Padding, indexed accesses, register pairs, ambiguous fields and copies spanning multiple members keep their original operands.
+
+### Type an ARM64 register in ADI View
+
+In the graph or text listing for WordCount’s `count_char`, click `X9` in a load or store and press **Y**. Check the instruction address and the variable under **Apply to**. Choose **WordStats** and **Pointer \***, then click **Apply**. Press **F5** to see the updated argument and field accesses. ADI saves the variable type in the database.
+
+ADI follows the value at the selected instruction. Reusing that register for a different variable leaves the other variable’s type alone. If ADI cannot identify one variable, choose a different instruction or use **Y** on the variable in pseudocode.
+
+### Read fields through ARM64 registers
+
+In pseudocode, click `arg1` in `count_char`, press **Y**, select `WordStats` and choose **Pointer \***. In ADI View, a direct load through `X0` now reads `LDR W8, [X0,#WordStats.digitCount]`. WordCount saves that argument across a call and reloads it into `X9`, so the field appears as `[X9,#WordStats.digitCount]` there. In the bundled sample, look for `[X9,#Counts.digits]`.
+
+Click the field name and press **X** for references or **N** to rename the member. Click the register separately to see its local uses. ADI uses r2ghidra’s instruction address for each pointer access, checks the layout, width and access direction, and keeps the raw operand whenever it cannot verify a match. The same pointer type and field names are restored from the analysis database.
+
+### Rename a field or called function
+
+In `stats->digitCount`, click **digitCount** and press **N**. The dialog shows the owning type, for example `WordStats.digitCount`. Enter the new name and press **Return**. ADI updates the struct or union definition, each typed use across functions, and the **X** references. Fields with the same name on unrelated types stay unchanged. You can also select a member under **Local Types** and press **N**.
+
+ADI saves local declarations and imported field name changes in the analysis database. For an imported layout, ADI verifies the original field, position and type information before restoring a rename. The original executable and its debug files stay unchanged.
+
+In a call like `sym._is_digit(c)`, click the function name and press **N** to rename the called function or **X** to see its callers. Clicking the name in the function declaration targets the function you are viewing. If ADI can’t resolve a call, it leaves Rename disabled.
+
+### Find variable and member references
+
+Click a variable in pseudocode and press **X**. The list includes the declaration and individual occurrences in that function, with the selected token highlighted in context. Access labels describe the displayed C expression. Use **Return** or double-click a row to select that occurrence in pseudocode. The disassembly and symbol tables continue to show address cross-references.
+
+In `arg1->digitCount`, press **X** on `digitCount` to find uses of that member across all analyzed functions. The results show the owning type, function, line, address and access kind. **Reads** and **Writes** both include read/write operations. **All** also includes address-taking. Two uses on the same line are separate jump targets. Pressing **X** on `arg1` still lists that variable's references within the current function.
+
+You can also start in **Local Types**. Select a struct or union, click a member in its layout, then press **X** or double-click the member.
+
+The first lookup decompiles functions as needed. Jump to a result or cancel at any time. Subsequent searches reuse the index until an analysis edit or file change. Only accesses that r2ghidra can associate with a named type and member are included. Identical field names on unrelated types stay separate. For untyped pointers that still show raw offsets, assign the struct with **Y** and repeat the search.
+
+The parser accepts a subset of C with named types, pointers, fixed arrays and nonnegative 32-bit enum values. Define nested types separately. Preprocessor directives, function pointers, bitfields, explicit packing and C++ declarations are outside this subset. Local type dependencies are checked before applying changes.
+
+## Debug a local executable
+
+Use Xcode with an instruction-breakpoint capable LLDB adapter. Check availability with `xcrun --find lldb-dap`. Only start programs you trust. The launched program runs with your user permissions and can affect your files.
+
+1. Choose **Sample**, press **F9** and review the application path, arguments and working directory. To pass a single string containing spaces, enter `"count 123"` in Parameters. Quotes group arguments without invoking a shell.
+2. Click **Start** to stop at the analyzed entry point. The yellow arrow follows the current instruction. Registers and stack frames open beside the code. Use the tabs below those panels for locals, threads and breakpoints. The debugger drop-down can reopen hidden panels.
+3. Select **analyze_text** in Functions and press **F4** to run there once. **F2** creates or removes a persistent breakpoint. Select a stack frame to inspect its registers and local variables. Addresses in the main image map back to the static listing even when the load address changes.
+4. Press **F9** again to continue. WordCount prints its result in Output. **⌘F2** terminates a session early.
+
+| Key | Debug action |
+| --- | --- |
+| F2, ⌥⌘B | Toggle a breakpoint, open Breakpoints |
+| F4 | Run to cursor from a pause |
+| F7, F8, ⌃F7 | Step into, step over, run until return |
+| F9, F12, ⌘F2 | Start or continue, pause, terminate |
+
+## Navigation
+
+| Key | Action |
+| --- | --- |
+| Space | Switch between graph and linear disassembly |
+| F5 | Decompile the current function, using Fn if required by your keyboard |
+| Tab | Switch between pseudocode and disassembly |
+| Enter or double-click | Follow a reference |
+| Esc, ⌘] | Jump back, jump forward |
+| G | Go to a function, symbol, section or hex address. Relative hex offsets such as +10 work too |
+| X | List references to the selected operand, struct field, variable or address |
+| N | Rename the selected field, local, stack variable, argument, string label, call target or current function |
+| Y | Type an ARM64 register value, stack variable or decompiler variable, or edit a function prototype |
+| ; | Add or remove a comment |
+| ⇧F, ⇧S | Filter functions, open strings |
+| ⌘F, ⌘G, ⇧⌘G | Find in the current view, next, previous |
+| ⌘+, ⌘−, ⌘0 | Zoom in, zoom out, fit graph or reset font |
+| ⌘L | Focus the r2 command line |
+| ⌘S | Save the database as a separate `.adi` file |
+| ⌘/ | Show the keyboard reference |
+
+Pan by dragging the graph or the rectangle in Graph overview. Pinch or use Command-scroll to zoom. The small controls on a block change its color, edit a comment or collapse its instructions. These layout changes last for the current graph view.
+
+In the graph or linear listing, click an operand to highlight matches. Press **X** on a string label, quoted string, call target or branch destination to see incoming references to that address. On a register, stack variable or constant, **X** lists matching instructions in the loaded part of the current function. These matches use the displayed operand spelling. Click the mnemonic or whitespace on a row to get references to the instruction itself.
+
+On ARM64, WordCount shows `ADRL X1, aHelp ; "--help"` above the call to `_strcmp`. Click `aHelp` or `"--help"` and press **X** to see references to the string. Press **Return** to jump to a use. Double-click the instruction to see the string bytes, then press **Esc** to return. Use **⌘F** to find the text or label in the listing. Generated names also appear in Strings and Names and work with **G** and the command line (`s aHelp`).
+
+To rename a string, click `aHelp` or its quoted literal in either disassembly view, press **N**, enter a label such as `helpOption` and press **Return**. The label follows that address in disassembly, cross-references, Strings, Names, Jump and `s helpOption`. The literal and binary stay unchanged. **N** also works on string rows in Strings and Names. Clear the field to restore the generated label. ADI saves labels with the analysis database.
+
+**Options → Combine ARM64 ADRP + ADD into ADRL** controls folding of adjacent, same-register address loads. A separately targeted ADD stays visible. The combined row keeps both words, comments and breakpoint locations. LLDB still steps one machine instruction at a time. Turn folding off to edit each word separately.
+
+Open **View → Open Subviews** for Names, Strings, Segments and closed tabs. A double-click on a symbol or string follows it to disassembly or hex. The navigation band skips unmapped gaps. Clicking a function there jumps to its start. For data or an active hex view the band navigates to the byte.
+
+The Output command line accepts a subset of read-only r2 queries. Type ? for the list. Queries run at the selected address. The commands pd and px accept a decimal count from 1 through 4096. The s command accepts a name or hex address. Up and Down recall commands.
+
+## Storage and limits
+
+- ADI opens binaries read-only. It automatically saves names, comments, types and breakpoints in `~/Library/Application Support/ADI/Databases`. When you open a saved database or use **Save Database As**, further edits go to that file.
+- An `.adi` database contains JSON annotations and the original binary’s path, size and modification time. Keep the binary in place. ADI checks the file identity before it reruns analysis and restores annotations.
+- **Upgrading from R2IDA** — ADI copies your preferences once. If a binary has no ADI database, ADI looks for matching edits in `~/Library/Application Support/R2IDA/Databases`. You can also open a saved `.r2ida` file directly. Choose **Save Database As** to keep a separate `.adi` copy.
+- radare2 selects the architecture and recovers functions, stack variables and types. Decompiler line mapping depends on the offsets supplied by r2ghidra.
+- Graphs above 1,000 blocks or 5,000 instructions fall back to linear disassembly. The linear listing shows the selected function with surrounding context, or an instruction window for very large functions. Hex pages cover up to 2 KiB. Find operates on the loaded view or filters the active table.
+- This version supports one active binary and one view of each kind. Docking uses fixed groups. The debugger launches local Mach-O executables supported by this Mac and its LLDB. Attaching to an existing process, remote debugging and disassembly of loaded system libraries are outside its scope.
+- IDA databases, IDAPython, Lumina, and IDA plug-ins are unsupported.
