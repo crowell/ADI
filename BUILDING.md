@@ -4,7 +4,7 @@ Choose [macOS with Xcode](#build-the-mac-app), [Linux](#build-the-linux-app) or 
 
 ## Optional Kuna decompiler
 
-All platforms use radare2 for analysis. For pseudocode, you can install r2ghidra, [Kuna](https://github.com/Noelo-Lab/kuna/releases) or both. ADI runs Kuna locally as a separate process. No rebuild is needed.
+All platforms use radare2 for analysis and built-in pseudocode. For pseudocode editing, you can install r2ghidra, [Kuna](https://github.com/Noelo-Lab/kuna/releases) or both. ADI runs Kuna locally as a separate process. No rebuild is needed.
 
 1. Download the standalone Kuna CLI archive for your OS and CPU. ADI uses `kuna decompile --json --tokens` and `--assert` for type assignments. It was tested with [v1.1022](https://github.com/Noelo-Lab/kuna/releases/tag/v1.1022).
 2. Extract `kuna` or `kuna.exe` into a directory on `PATH`. On macOS and Linux, ADI also checks `~/.local/bin`. To select a specific executable, set `ADI_KUNA` to its absolute path before launching ADI.
@@ -26,10 +26,11 @@ The result is a locally signed `dist/ADI.app` with the icon and a WordCount samp
 
 ### Run it
 
-Install [radare2](https://github.com/radareorg/radare2#installation) for analysis. For pseudocode, install [r2ghidra](https://github.com/radareorg/r2ghidra#installing), [Kuna](#optional-kuna-decompiler) or both. Register typing in ADI View requires r2ghidra. With Homebrew, run
+Install [radare2](https://github.com/radareorg/radare2#installation) for analysis and pseudocode. For editing, optionally install [r2ghidra](https://github.com/radareorg/r2ghidra#installing), [Kuna](#optional-kuna-decompiler) or both. Register typing in ADI View requires r2ghidra. With Homebrew, run
 
 ```sh
 brew install radare2
+# Optional, for r2ghidra editing
 r2pm -U
 r2pm -ci r2ghidra
 open dist/ADI.app
@@ -61,7 +62,7 @@ The [macOS workflow](.github/workflows/macos.yml) builds and verifies the signed
 
 ### Optional native plugin
 
-The standard build uses your installed r2ghidra. It can update function arguments and save temporary type overrides. For a second decompilation pass that propagates register-only temporary types, build ADI’s [optional plugin](Native/README.md). This requires Python 3 and a compatible, already built r2ghidra source tree with its object files intact.
+When you select r2ghidra, the standard build uses your installed plugin. It can update function arguments and save temporary type overrides. For a second decompilation pass that propagates register-only temporary types, build ADI’s [optional plugin](Native/README.md). This requires Python 3 and a compatible, already built r2ghidra source tree with its object files intact.
 
 ```sh
 make app NATIVE_TYPES=1
@@ -86,7 +87,7 @@ swift --version
 pkg-config --modversion Qt6Widgets libcrypto
 ```
 
-ADI runs `r2` for analysis and defaults to its r2ghidra plugin for pseudocode. If you already have radare2 and your preferred decompiler, skip to [Build and launch](#build-and-launch). If you have [radare2 6.2.6](https://github.com/radareorg/radare2/releases/tag/6.2.6), install its matching plugin from the same user account that will run ADI.
+ADI prefers r2ghidra when installed and can use radare2’s built-in `pdc` without plugins. If you already have radare2 and do not need r2ghidra, skip to [Build and launch](#build-and-launch). For r2ghidra with [radare2 6.2.6](https://github.com/radareorg/radare2/releases/tag/6.2.6), install its matching plugin from the same user account that will run ADI.
 
 ```sh
 r2pm -U
@@ -141,7 +142,7 @@ clang -g -O0 Examples/WordCount.c -o .build/release/WordCount
 .build/release/ADI --sample
 ```
 
-Use **Open** to select another binary or an `.adi` database. You can also supply a path directly with `.build/release/ADI /bin/ls`. ADI saves edits under `$XDG_DATA_HOME/ADI/Databases`, which defaults to `~/.local/share/ADI/Databases`. Keep the original binary at the same path when reopening a database.
+Use **Open** to select another binary, a [radare2 project](docs/USAGE.md#save-and-open-radare2-projects) (`.rprj`) or an ADI database (`.adi`). You can also supply a path directly with `.build/release/ADI /bin/ls`. ADI saves edits under `$XDG_DATA_HOME/ADI/Databases`, which defaults to `~/.local/share/ADI/Databases`. Keep the original binary at the same path when reopening a database.
 
 ![WordCount on Linux with a control-flow graph, pseudocode and hex bytes showing the same instruction](docs/linux.png)
 
@@ -149,7 +150,7 @@ Press **Space** to switch between graph and text, or **F5** for pseudocode. To r
 
 ### Verify the setup
 
-- If ADI cannot find radare2, set `ADI_R2` to the absolute path of the `r2` executable. For missing pseudocode, check `r2 -Nq -c 'pdg?' /bin/true` and reinstall r2ghidra with the `r2pm` from the same radare2 installation.
+- If ADI cannot find radare2, set `ADI_R2` to the absolute path of the `r2` executable. To check which decompilers radare2 detects, run `r2 -Nq -c 'LDj' /bin/true`.
 - For debugging, check `command -v lldb-dap` in the shell that launches ADI. **F9** asks before starting a local ELF executable under LLDB. Only run programs you trust.
 - Run `swift test` for the Linux suite. Use `ADI_TEST_DEBUGGER=1 swift test` to include the LLDB test on a locally compiled sample.
 
@@ -181,7 +182,7 @@ clang -O0 Examples\WordCount.c -o .build\debug\WordCount.exe
 
 The leading dots load settings into the current shell. In a new PowerShell window, run both dot-sourced scripts again from the checkout before launching ADI. If you see a missing Qt DLL or platform plugin error, check that the selected kit has `bin\Qt6Widgets.dll` and `plugins\platforms\qwindows.dll`.
 
-[Backend.ps1](Windows/Backend.ps1) downloads Windows x64 builds of radare2 and r2ghidra 6.2.6, verifies their SHA-256 checksums and extracts them under `.build\windows-r2`. To use your own installation, skip that script and put `radare2.exe` on `PATH` or set `ADI_R2` to its full path. For pseudocode, install the matching r2ghidra plugin or [Kuna](#optional-kuna-decompiler).
+[Backend.ps1](Windows/Backend.ps1) downloads Windows x64 builds of radare2 and r2ghidra 6.2.6, verifies their SHA-256 checksums and extracts them under `.build\windows-r2`. To use your own installation, skip that script and put `radare2.exe` on `PATH` or set `ADI_R2` to its full path. For pseudocode editing, install the matching r2ghidra plugin or [Kuna](#optional-kuna-decompiler).
 
 Select `main` and press **F5** for pseudocode. Drag a tab or the **Functions** or **Output** header to a highlighted edge to split the workspace. ADI [remembers the layout](docs/USAGE.md#remember-a-desktop) and stores databases under `%LOCALAPPDATA%\ADI\Databases`. If the disassembly columns look uneven, install a fixed-width font such as [Cascadia Mono](https://github.com/microsoft/cascadia-code/releases) and reopen ADI.
 

@@ -112,6 +112,11 @@ struct Instruction: Identifiable, Equatable, Sendable {
     /// A displayed macro still contains two independently addressable instructions.
     var secondAddress: UInt64? { type == "adrl" ? address &+ 4 : nil }
 
+    func instructionAddress(containing byte: UInt64) -> UInt64 {
+        if let secondAddress, byte >= secondAddress { return secondAddress }
+        return address
+    }
+
     func contains(_ value: UInt64) -> Bool {
         value >= address && value - address < max(1, UInt64(bytes.utf8.count / 2))
     }
@@ -276,6 +281,7 @@ extension Array where Element == TypeInfo {
 struct DecompiledFunction: Sendable {
     var code: String
     var lineAddresses: [Int: UInt64]
+    var usedPDCFallback = false
     var kunaTargets = [TypeTarget]()
     var variables: Set<String> = []
     var declarations = [String: Range<Int>]()

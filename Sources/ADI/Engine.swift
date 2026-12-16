@@ -42,14 +42,16 @@ final class R2Engine: @unchecked Sendable {
 
     deinit { close() }
 
-    func close() {
+    /// Callers deleting the input immediately must wait for r2's file handles
+    /// to close on Windows. Normal UI cancellation stays nonblocking.
+    func close(waitForExit: Bool = false) {
         let previous = state.withLock { state in
             defer { state = .closed }
             return state
         }
         if case .running(let session, let job) = previous {
             job?.cancel()
-            session.stop()
+            session.stop(waitForExit: waitForExit)
         }
     }
 
@@ -91,7 +93,7 @@ final class R2Engine: @unchecked Sendable {
         }
     }
 
-    func open(_ url: URL) async throws -> BinaryInfo {
+    func open(_ url: URL, project: NativeProject? = nil, forExport: Bool = false) async throws -> BinaryInfo {
         try await perform { [state] in
             guard url.isFileURL, try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                 throw EngineError("Choose a local binary file.")
@@ -99,18 +101,30 @@ final class R2Engine: @unchecked Sendable {
             try state.withLock { state in
                 guard case .idle = state else { throw CancellationError() }
             }
-            let session = try Session(url: url)
+            let session = try Session(url: url, projects: project != nil || forExport)
             try state.withLock { state in
                 guard case .idle = state else { throw CancellationError() }
                 state = .running(session)
             }
             do {
-                return try session.analyze()
+                return try session.analyze(project: project)
             } catch {
                 session.stop()
                 throw error
             }
         }
+    }
+
+    func projectEdits(in info: BinaryInfo) async throws -> Database {
+        try await withSession { try $0.projectEdits(in: info) }
+    }
+
+    func writeProject(_ edits: Database, to file: URL) async throws {
+        try await withSession { try $0.writeProject(edits, to: file) }
+    }
+
+    func supportsProjectWrites() async throws -> Bool {
+        try await withSession { $0.projectDirectory != nil }
     }
 
     func listing(at address: UInt64, combineAddresses: Bool = false) async throws -> [Instruction] {
@@ -137,15 +151,13 @@ final class R2Engine: @unchecked Sendable {
     }
 
     func decompile(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) async throws -> DecompiledFunction {
-        switch backend {
-        case .r2ghidra:
-            return try await withSession { try $0.decompile(at: address) }
-        case .kuna:
+        if backend == .kuna {
             return try await withKuna(at: address) { session, job, inferred in
                 try session.renderKuna(job, inferred, at: address, edits: session.kunaEdits[address] ?? [],
                                        allowUnresolved: true)
             }
         }
+        return try await withSession { try $0.decompile(at: address, using: backend) }
     }
 
     private func withKuna<T: Sendable>(at address: UInt64,
@@ -210,7 +222,7 @@ final class R2Engine: @unchecked Sendable {
             var target = TypeTarget(name: name, type: edit?.type ?? frame.originalTypes[name] ?? "Inferred",
                                     storage: .frame(slot), hasOverride: edit != nil)
             // Even a saved register pair or optimized-out slot is editable.
-            if let baseline = try? session.pseudocode(at: address), let xml = try? session.text("pdgx @ \(address)") {
+            if let baseline = try? session.pseudocode(at: address), let xml = try? session.ghidraXML(at: address) {
                 let targets = TypeTarget.collect(signature: "", xml: xml)
                 if let i = session.localIndex(for: slot, name: name, in: frame, xml: xml,
                                               targets: targets, code: baseline) {
@@ -383,7 +395,7 @@ final class R2Engine: @unchecked Sendable {
                 return try declaration.kunaSource(named: function.displayName, edits: session.kunaEdits[function.address] ?? [])
             }) { return saved }
         }
-        if (backend == .r2ghidra || function.isImport),
+        if (backend != .kuna || function.isImport),
            (try? FunctionDeclaration(function.displaySignature)) != nil { return function.displaySignature }
         if !function.isImport, let code = try? await decompile(at: function.address, using: backend),
            let token = code.functionReferences.values.joined().first(where: {
@@ -597,7 +609,7 @@ final class R2Engine: @unchecked Sendable {
             if !restoring, let previous {
                 edits.removeAll { edit in
                     guard case .parameter(let i) = edit.storage else { return false }
-                    guard backend == .r2ghidra, input.parameters.indices.contains(i), previous.parameters.indices.contains(i),
+                    guard backend != .kuna, input.parameters.indices.contains(i), previous.parameters.indices.contains(i),
                           input.parameters[i].name == edit.name else { return true }
                     originals[i] = previous.parameters[i].name
                     return false
@@ -785,7 +797,7 @@ final class R2Engine: @unchecked Sendable {
         let parts = input.split(whereSeparator: { $0.isWhitespace })
         let command: String
         switch parts.first {
-        case "i", "iI", "iS", "ii", "ie", "is", "iz", "afl", "afi", "pdf", "pdg", "axt":
+        case "i", "iI", "iS", "ii", "ie", "is", "iz", "afl", "afi", "pdf", "pdc", "pdg", "axt":
             guard parts.count == 1 else { throw EngineError("This command takes no arguments.") }
             command = String(parts[0])
         case "pd", "px":
@@ -813,7 +825,9 @@ private final class Session: @unchecked Sendable {
     private let output = Pipe()
     private var sections = [SectionInfo]()
     private var isARM64 = false
-    private var hasR2Ghidra = false
+    private var decompilers = Set<DecompilerBackend>()
+    private var hasR2Ghidra: Bool { decompilers.contains(.r2ghidra) }
+    private var canRoutePlugins = false
     var names = [UInt64: String]()
     private(set) var stringLabels = StringLabels([])
     private var stringTable = [SymbolRow]()
@@ -885,7 +899,10 @@ private final class Session: @unchecked Sendable {
     private lazy var hasLocalTyping = (try? text("e~r2ghidra.r2ida").contains("r2ghidra.r2ida")) == true
     var editedComments = Set<UInt64>()
 
-    init(url: URL) throws {
+    let projectDirectory: URL?
+    private var breakpointActions = [UInt64: NativeProject.Actions]()
+
+    init(url: URL, projects: Bool) throws {
         let environment = ProcessInfo.processInfo.environment
         binary = url.absoluteURL
         kuna = KunaJob.locate(in: environment)
@@ -898,12 +915,22 @@ private final class Session: @unchecked Sendable {
             process.environment = child
         }
         #endif
-        // Disable startup scripts, keep native plugins, and use read-only sandbox mode.
+        // Ordinary analysis uses -S, which prohibits even prj save. Only
+        // explicit project sessions need file output. Keep the binary read-only,
+        // disable startup scripts and sandbox the native project loader.
         // r2 6.2.6 treats "--" as opening a session without a file. Pass
         // the absolute filename as one argv element, never a shell command.
         let path = url.absoluteURL.path
         guard ExecutableSearch.isAbsolute(path) else { throw EngineError("Choose a local binary file.") }
-        process.arguments = ["-Nq0S", "-e", "scr.color=0", "-e", "bin.relocs.apply=true", path]
+        if projects {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            projectDirectory = folder
+            process.currentDirectoryURL = folder
+        } else { projectDirectory = nil }
+        process.arguments = [projects ? "-Nq0" : "-Nq0S", "-e", "scr.color=0", "-e", "bin.relocs.apply=true",
+                             "-e", "prj.sandbox=true", path]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -911,10 +938,30 @@ private final class Session: @unchecked Sendable {
         try process.run()
     }
 
-    deinit { stop() }
+    deinit {
+        stop()
+        if let projectDirectory {
+            // Windows keeps the working directory locked until the process exits.
+            #if os(Windows)
+            if process.isRunning {
+                DispatchQueue.global(qos: .utility).async { [process] in
+                    process.waitUntilExit()
+                    try? FileManager.default.removeItem(at: projectDirectory)
+                }
+                return
+            }
+            #endif
+            try? FileManager.default.removeItem(at: projectDirectory)
+        }
+    }
 
-    func stop() {
-        if process.isRunning { process.terminate() }
+    func stop(waitForExit: Bool = false) {
+        guard process.isRunning else { return }
+        process.terminate()
+        #if os(Windows)
+        // Only Windows needs the process to exit before unlinking the input.
+        if waitForExit { process.waitUntilExit() }
+        #endif
     }
 
     // r2 -0 emits one NUL-terminated frame at launch, then one per command.
@@ -1046,8 +1093,15 @@ private extension Session {
         guard kind == "struct" || kind == "union" else {
             throw TypeIssue("No struct or union definition was found for \(owner).")
         }
-        let record = try LocalDeclaration(text("\(kind == "struct" ? "tsc" : "tuc") \(owner)"))
-        guard record.name == owner, record.kind == kind else { throw TypeIssue("Could not read \(owner).") }
+        return try liveDeclaration(owner, kind: kind)
+    }
+
+    func liveDeclaration(_ name: String, kind: String) throws -> LocalDeclaration {
+        try CType.name(name)
+        let commands = ["struct": "tsc", "union": "tuc", "enum": "tec", "typedef": "ttc"]
+        guard let command = commands[kind] else { throw TypeIssue("Define \(name) in Local Types first.") }
+        let record = try LocalDeclaration(text("\(command) \(name)"))
+        guard record.name == name, record.kind == kind else { throw TypeIssue("Could not read \(name).") }
         return record
     }
 
@@ -1284,7 +1338,7 @@ private extension Session {
         }
         // References in the high variables and operations belong to one XML snapshot.
         let baseline = try pseudocode(at: start)
-        let xml = try text("pdgx @ \(start)")
+        let xml = try ghidraXML(at: start)
         let items = try targets(at: start, baseline: baseline, xml: xml)
         let body = try json("pdfj @ \(start)") as? Row
         guard let item = selection.resolve(xml: xml, targets: items, rows: body?.rows("ops") ?? []),
@@ -1330,7 +1384,7 @@ private extension Session {
 
     func targets(at address: UInt64, baseline: DecompiledFunction, xml snapshot: String? = nil) throws -> [TypeTarget] {
         let signature = try signature(at: address)
-        let xml = try snapshot ?? text("pdgx @ \(address)")
+        let xml = try snapshot ?? ghidraXML(at: address)
         var targets = TypeTarget.collect(signature: signature, xml: xml)
         let known = Set(targets.map(\.name))
         for name in baseline.variables.subtracting(known).sorted() {
@@ -1513,10 +1567,7 @@ private extension Session {
                     let prefix = name.hasPrefix("u") ? "unsigned " : ""
                     declaration = try LocalDeclaration("typedef \(prefix)\(scalar.value) \(name);")
                 } else {
-                    let commands = ["struct": "tsc", "union": "tuc", "enum": "tec", "typedef": "ttc"]
-                    guard let command = commands[kind] else { throw TypeIssue("Define \(name) in Local Types first.") }
-                    declaration = try LocalDeclaration(text("\(command) \(name)"))
-                    guard declaration.name == name else { throw TypeIssue("Could not resolve the definition of \(name).") }
+                    declaration = try liveDeclaration(name, kind: kind)
                 }
             }
             for dependency in declaration.dependencies.sorted() { try include(dependency, depth: depth + 1) }
@@ -1526,32 +1577,52 @@ private extension Session {
         return result
     }
 
+    func pdc(_ mode: String, at address: UInt64, using backend: DecompilerBackend = .r2ghidra) -> String {
+        backend.request(mode, at: address, canRoute: canRoutePlugins)
+    }
+
+    func ghidraXML(at address: UInt64) throws -> String {
+        try text(pdc("x", at: address))
+    }
+
     func annotatedCode(_ result: Row, at address: UInt64) -> DecompiledFunction {
         let source = result.text("code")
         var fields = result["r2ida_fields"] as? [Row]
         if fields == nil {
             if !source.contains("->") && !source.contains(".") {
                 fields = []
-            } else if let xml = try? text("pdgx @ \(address)") {
+            } else if let xml = try? ghidraXML(at: address) {
                 fields = MemberXML.fields(in: xml, source: source)
             }
         }
         return DecompiledFunction(source: source, annotations: result.rows("annotations"), fields: fields)
     }
 
-    func pseudocode(at address: UInt64) throws -> DecompiledFunction {
-        if let result = try? json("pdgj @ \(address)") as? Row, !result.text("code").isEmpty {
-            return annotatedCode(result, at: address)
+    func pseudocode(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) throws -> DecompiledFunction {
+        guard decompilers.contains(backend) else { throw EngineError(backend.unavailableMessage) }
+        if let result = try? json(pdc("j", at: address, using: backend)) as? Row,
+           !result.text("code").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if backend == .r2ghidra { return annotatedCode(result, at: address) }
+            return DecompiledFunction(source: result.text("code"), annotations: result.rows("annotations"))
         }
-        let source = try text("pdg @ \(address)")
-        guard !source.isEmpty, !source.hasPrefix("You need to install") else {
-            throw EngineError("No pseudocode available. Select an analyzed function and check r2ghidra.")
+        let source = try text(pdc("", at: address, using: backend))
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !source.hasPrefix("You need to install"), !source.hasPrefix("Usage:"), !source.hasPrefix("ERROR:") else {
+            throw EngineError("No pseudocode available from \(backend.title). Select an analyzed function.")
         }
         return DecompiledFunction(code: source, lineAddresses: [:])
     }
 
-    func decompile(at address: UInt64) throws -> DecompiledFunction {
-        let baseline = try pseudocode(at: address)
+    func decompile(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) throws -> DecompiledFunction {
+        let baseline: DecompiledFunction
+        do {
+            baseline = try pseudocode(at: address, using: backend)
+        } catch is EngineError where backend != .pdc {
+            var fallback = try pseudocode(at: address, using: .pdc)
+            fallback.usedPDCFallback = true
+            return fallback
+        }
+        guard backend == .r2ghidra else { return baseline }
         guard !temporaryTypes.isEmpty || !variableNames.isEmpty || !prototypes.isEmpty || !frameTypes.isEmpty,
               let start = try function(at: address)?.address else { return baseline }
         let needsTargets = temporaryTypes[start] != nil || variableNames[start] != nil || frameTypes[start] != nil
@@ -1655,7 +1726,7 @@ private extension Session {
             try command("e r2ghidra.r2ida=\(option)")
             rollback.append("e r2ghidra.r2ida=")
         }
-        if !rollback.isEmpty, let result = try? json("pdgj @ \(start)") as? Row {
+        if !rollback.isEmpty, let result = try? json(pdc("j", at: start)) as? Row {
             let applied = result["r2ida_typed"] as? [String] ?? []
             let typed = annotatedCode(result, at: start)
             if (!stacked.isEmpty || !applied.isEmpty), fallback.keys.allSatisfy({ typed.declarations[$0] != nil }) {
@@ -1763,19 +1834,40 @@ private extension Session {
             ordered.append(type)
             resolved.insert(type.name)
         }
-        for type in localTypes.reversed() { try command("t- \(type.name)") }
+        // Unrelated native types can carry explicit offsets that the C editor
+        // cannot express. Only rebuild changed definitions and their dependents.
+        let previous = Dictionary(uniqueKeysWithValues: localTypes.map { ($0.name, $0.source) })
+        var changed = removed
+        for type in ordered where previous[type.name] != type.source || !type.dependencies.isDisjoint(with: changed) {
+            changed.insert(type.name)
+        }
+        let replaced = localTypes.filter { changed.contains($0.name) }
+        let installing = ordered.filter { changed.contains($0.name) }
+        for type in replaced.reversed() { try command("t- \(type.name)") }
         do {
-            for type in ordered { try install(type) }
+            for type in installing { try install(type) }
             localTypes = ordered
         } catch {
-            for type in ordered.reversed() { try command("t- \(type.name)") }
-            for previous in localTypes { try install(previous) }
+            for type in installing.reversed() { try command("t- \(type.name)") }
+            for type in replaced { try install(type) }
             throw error
         }
     }
 
-    func analyze() throws -> BinaryInfo {
+    func analyze(project: NativeProject?) throws -> BinaryInfo {
         _ = try receive()
+        if let project, let projectDirectory {
+            let input = projectDirectory.appendingPathComponent("input.rprj")
+            try project.sessionData.write(to: input)
+            defer { try? FileManager.default.removeItem(at: input) }
+            guard try text("prj load input.rprj && ?e loaded") == "loaded" else {
+                throw EngineError("Radare2 could not load the project. Check the file and radare2 version.")
+            }
+            breakpointActions = project.actions
+            if !breakpointActions.isEmpty, try !Set(breakpointActions.keys).isSubset(of: breakpointAddresses()) {
+                throw EngineError("Radare2 could not restore all breakpoints with actions in this project.")
+            }
+        }
         let info = try json("ij") as? Row
         guard let core = info?["core"] as? Row else {
             throw EngineError("Radare2 could not load the file.")
@@ -1794,7 +1886,7 @@ private extension Session {
         case let other: format = other
         }
 
-        try command("aaa")
+        if project == nil { try command("aaa") }
         sections = try rows("iSj").compactMap { row in
             guard let address = row.value("vaddr") else { return nil }
             return SectionInfo(address: address, name: row.text("name"),
@@ -1826,9 +1918,11 @@ private extension Session {
         let entry = try rows("iej").first?.value("vaddr")
         let start = main?.address ?? entry ?? functions.first?.address ?? sections.first?.address ?? 0
         isARM64 = arch == "arm64" || arch == "aarch64"
-        hasR2Ghidra = try text("pdg?").contains("Ghidra")
-        var decompilers = Set<DecompilerBackend>()
-        if hasR2Ghidra { decompilers.insert(.r2ghidra) }
+        canRoutePlugins = try text("e cmd.pdc @e:cmd.pdc=pdg") == "pdg"
+        let registry = try? json("LDj") as? Row
+        let commands = try registry?["decompilers"] as? [String]
+            ?? text("e cmd.pdc=?").split(whereSeparator: \.isNewline).map(String.init)
+        decompilers = try DecompilerBackend.discover(commands, help: text)
         if kuna != nil { decompilers.insert(.kuna) }
         let symbols = try self.symbols("isj")
         for symbol in symbols where !symbol.name.isEmpty { names[symbol.address] = symbol.name }
@@ -1894,6 +1988,174 @@ private extension Session {
         return Array(instructions.filter {
             (section?.contains($0.address) ?? true) && seen.insert($0.address).inserted
         }.prefix(4_096))
+    }
+}
+
+private extension Session {
+    func breakpointAddresses() throws -> Set<UInt64> {
+        Set(try rows("dbj").compactMap(\.address))
+    }
+
+    func projectEdits(in info: BinaryInfo) throws -> Database {
+        var edits = try Database(binary: binary)
+        edits.breakpoints = try breakpointAddresses()
+        for row in try rows("CCj") {
+            if let address = row.address { edits.comments[address] = row.text("name") }
+        }
+        guard let annotations = try ProjectAnnotations.read(using: text) else { return edits }
+        edits.stringNames = annotations.stringNames
+        edits.variableNames = annotations.variableNames
+        edits.kunaEdits = annotations.kunaEdits
+        edits.stackNames = annotations.stackNames
+        edits.typeEdits = annotations.typeEdits
+        editedComments = annotations.commented
+        for function in info.functions where annotations.renamed.contains(function.address) {
+            edits.names[function.address] = function.name
+            recordFunctionName(function.name, at: function.address)
+        }
+        if var types = edits.typeEdits {
+            try restoreProjectTypes(&types, info: info, created: annotations.createdStackSlots ?? [:])
+            edits.typeEdits = types
+        }
+        return edits
+    }
+
+    /// The native snapshot is authoritative. Annotations identify the types
+    /// ADI owns, but their definitions may have changed in another editor.
+    func restoreProjectTypes(_ types: inout TypeEdits, info: BinaryInfo, created: [UInt64: Set<Int>]) throws {
+        var seen = Set<String>()
+        localTypes = try types.declarations.compactMap { source in
+            let name = try LocalDeclaration(source).name
+            guard seen.insert(name).inserted else { throw TypeIssue("Duplicate project type \(name).") }
+            let kind = try text("tk \(name)")
+            // Removed types stay removed. Layouts outside the editable C
+            // subset stay in r2 and are never reinstalled from stale text.
+            do { return try liveDeclaration(name, kind: kind) }
+            catch is TypeIssue { return nil }
+        }
+        types.declarations = localTypes.map(\.source)
+        for function in info.functions where types.signatures[function.address] != nil {
+            if let prototype = try? FunctionDeclaration(function.signature) {
+                prototypes[function.address] = prototype
+                types.signatures[function.address] = function.signature
+            }
+        }
+        var restored = [StackTypeEdit]()
+        for edit in types.stackTypes ?? [] {
+            let current = try frame(at: edit.function)
+            guard let slot = current.slot(named: edit.name), slot.group == "bp",
+                  let live = current.originalTypes[edit.name] else { continue }
+            var dependencies = Set<String>()
+            guard let type = try? CType.type(live, dependencies: &dependencies) else { continue }
+            let generated = created[edit.function]?.contains(edit.offset) == true
+            if slot.offset != edit.offset {
+                // RPRJ can omit the function's BP bias. Re-anchor only ADI's
+                // synthetic BP alias with a matching incoming SP slot. Never
+                // displace a native variable or override a changed type.
+                guard isARM64, generated, type == edit.type, Int32(exactly: edit.offset) != nil,
+                      !current.entries.contains(where: { $0.slot.group == "bp" && $0.slot.offset == edit.offset })
+                else { continue }
+                let incoming = try frame(at: edit.function, incomingSP: true)
+                let matches = incoming.entries.filter { $0.slot.group == "sp" && $0.slot.offset == edit.offset }
+                guard matches.count == 1 else { continue }
+                try CType.name(edit.name)
+                try command("afvb- \(edit.name) @ \(edit.function)")
+                try command("afvb \(edit.offset) \(edit.name) \(type) @ \(edit.function)")
+                let updated = try frame(at: edit.function)
+                guard updated.slot(named: edit.name)?.offset == Int64(edit.offset), updated.originalTypes[edit.name] == type else {
+                    throw TypeIssue("Could not restore the stack binding for \(edit.name).")
+                }
+            }
+            stackDependencies[edit.function, default: [:]][edit.offset] = dependencies
+            if generated { createdStackSlots[edit.function, default: []].insert(edit.offset) }
+            restored.append(StackTypeEdit(function: edit.function, name: edit.name, offset: edit.offset, type: type))
+        }
+        types.stackTypes = restored.isEmpty ? nil : restored
+        try restoreProjectMembers(&types)
+    }
+
+    /// Kuna reads the original debug records from the binary. Rebuild its
+    /// overlays only for saved slots that still match the loaded project.
+    func restoreProjectMembers(_ types: inout TypeEdits) throws {
+        let names = types.importedMemberEdits ?? []
+        let overrides = types.importedMemberTypes ?? []
+        guard !names.isEmpty || !overrides.isEmpty else { return }
+        let aliases = try memberOwners()
+        let renamed = Dictionary(grouping: names, by: \.owner)
+        let retyped = Dictionary(grouping: overrides, by: \.owner)
+        var validNames = [String: Set<Int>]()
+        for owner in Set(renamed.keys).union(retyped.keys) {
+            try CType.name(owner)
+            guard !localTypes.contains(where: { $0.name == owner }) else { continue }
+            let kind = try text("tk \(owner)")
+            guard kind == "struct" || kind == "union" else { continue }
+            let key = "\(kind).\(owner)"
+            let members = try text("tk \(key)").components(separatedBy: ",")
+            let owners = aliases.related(to: owner)
+            if let changes = retyped[owner], let record = try? liveDeclaration(owner, kind: kind) {
+                let valid = try changes.filter { change in
+                    guard change.kind == kind, members.indices.contains(change.index),
+                          members[change.index] == change.name, record.members == members,
+                          try record.memberType(change.name) == change.type else { return false }
+                    let original = change.descriptor.components(separatedBy: ",")
+                    let live = try text("tk \(key).\(change.name)").components(separatedBy: ",")
+                    return original.count == 3 && live.count == 3 && original[1] == live[1]
+                }
+                if !valid.isEmpty {
+                    importedRecords[owner] = KunaRecordOverride(declaration: record, owners: owners, edits: valid)
+                }
+            }
+            // A slot can have several successive renames. Only the final
+            // spelling remains in r2, while Kuna needs the first spelling.
+            for (index, history) in Dictionary(grouping: renamed[owner] ?? [], by: \.index) {
+                guard let last = history.last, members.indices.contains(index), members[index] == last.name,
+                      history.allSatisfy({ $0.kind == kind && $0.descriptor == last.descriptor }) else { continue }
+                try CType.name(last.name)
+                let live = try text("tk \(key).\(last.name)")
+                let initial = importedRecords[owner]?.edits.first { $0.index == index }?.descriptor ?? live
+                guard !live.isEmpty, initial == last.descriptor else { continue }
+                for edit in history {
+                    try CType.name(edit.original)
+                    try CType.renameIdentifier(edit.name)
+                    kunaMemberNames.record(edit, owners: owners)
+                    // prj load merges with DWARF. A vacated field can leave
+                    // an orphan descriptor that prevents undoing the rename.
+                    if !members.contains(edit.original), try text("tk \(key).\(edit.original)") == initial {
+                        try command("tk \(key).\(edit.original)=")
+                    }
+                }
+                validNames[owner, default: []].insert(index)
+            }
+        }
+        let keptNames = names.filter { validNames[$0.owner]?.contains($0.index) == true }
+        let keptTypes = overrides.filter { importedRecords[$0.owner]?.edits.contains($0) == true }
+        types.importedMemberEdits = keptNames.isEmpty ? nil : keptNames
+        types.importedMemberTypes = keptTypes.isEmpty ? nil : keptTypes
+    }
+
+    func writeProject(_ edits: Database, to file: URL) throws {
+        guard let projectDirectory else { throw EngineError("Open a project session to save an RPRJ file.") }
+        guard edits.matches(try Database(binary: binary)) else { throw DatabaseError.changed }
+        let existing = try breakpointAddresses()
+        let wanted = edits.breakpoints ?? []
+        for address in existing.subtracting(wanted) { try command("db- \(address)") }
+        for address in wanted.subtracting(existing) { try command("db \(address)") }
+        guard try breakpointAddresses() == wanted else { throw EngineError("Could not save project breakpoints.") }
+
+        try ProjectAnnotations(edits, createdStackSlots: createdStackSlots).write(using: text)
+
+        // prj save unlinks its destination first. Give it only a generated
+        // relative name, then atomically replace the user's file after validation.
+        let name = UUID().uuidString + ".rprj"
+        let output = projectDirectory.appendingPathComponent(name)
+        defer { try? FileManager.default.removeItem(at: output) }
+        guard try text("prj save \(name) && ?e saved") == "saved",
+              let snapshot = try? NativeProject(output), snapshot.binary == binary else {
+            throw EngineError("Radare2 could not save this project. Check that your build supports prj save.")
+        }
+        let retained = breakpointActions.filter { wanted.contains($0.key) }
+        try snapshot.restoring(retained).write(to: file, options: .atomic)
+        breakpointActions = retained
     }
 }
 

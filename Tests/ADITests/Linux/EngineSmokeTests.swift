@@ -177,6 +177,64 @@ final class LinuxEngineSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalTypesMemberSearchAndJumpWithPDCSelected() async throws {
+        let previous = DecompilerBackend.preferred
+        let model = LinuxWorkspace()
+        defer {
+            model.close()
+            DecompilerBackend.preferred = previous
+        }
+        let (function, _) = try await loadGhidraFields(in: model)
+        model.selectDecompiler(.pdc)
+        model.display(.types)
+        try await waitForDesktop(model)
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        let record = try XCTUnwrap(model.types.first { $0.name == key.owner })
+        model.selectType(record, member: key)
+        model.xrefs()
+        await model.searchTask?.value
+        XCTAssertEqual(model.decompiler, .pdc)
+        let hits = try XCTUnwrap(model.memberHits)
+        let (row, hit) = try XCTUnwrap(zip(model.hits, hits).first { $0.1.function.address == function.address })
+        model.followReference(row, memberHit: hit)
+        try await waitForDesktop(model)
+        XCTAssertEqual(model.tab, .pseudo)
+        XCTAssertEqual(model.decompiler, .r2ghidra)
+        XCTAssertEqual(model.member, key)
+        XCTAssertEqual(model.reference, hit.reference)
+        XCTAssertEqual(DecompilerBackend.preferred, .pdc)
+    }
+
+    @MainActor
+    func testNavigationPreservesTheByteAndEditsTheInstruction() async throws {
+        let binary = try compileWordCount()
+        let document = binary.appendingPathExtension("adi")
+        try Database(binary: binary).save(to: document)
+        let model = LinuxWorkspace()
+        defer { model.close() }
+        model.open(document)
+        try await waitForDesktop(model)
+        let info = try XCTUnwrap(model.info)
+        let instruction = try XCTUnwrap(model.blocks.flatMap(\.instructions).first { $0.contains($0.address + 1) })
+        let scale = AddressScale(info: info)
+        let position = try XCTUnwrap(scale.position(instruction.address + 1))
+        let target = try XCTUnwrap(scale.destination(position, in: info, from: .disassembly))
+        model.navigate(target.address, in: target.tab)
+        try await waitForDesktop(model)
+        model.toggleBreakpoint()
+        XCTAssertEqual(model.debugger.breakpoints, [instruction.address])
+        model.editComment()
+        model.text = "At the instruction"
+        model.submit()
+        try await waitForDesktop(model)
+        XCTAssertEqual(model.address, instruction.address + 1)
+        XCTAssertEqual(model.database?.comments[instruction.address], "At the instruction")
+        XCTAssertNil(model.database?.comments[model.address])
+        model.editComment()
+        XCTAssertEqual(model.text, "At the instruction")
+    }
+
+    @MainActor
     func testLocalTypesFieldEditsWithoutFunctionRefreshSplitsAndPersist() async throws {
         let previous = DecompilerBackend.preferred
         let model = LinuxWorkspace()
@@ -603,7 +661,11 @@ final class LinuxEngineSmokeTests: XCTestCase {
     func testDesktopSelectionAndDatabaseRoundTrip() async throws {
         let binary = try compileWordCount()
         let workspace = LinuxWorkspace()
-        defer { workspace.close() }
+        let previous = DecompilerBackend.preferred
+        defer {
+            workspace.close()
+            DecompilerBackend.preferred = previous
+        }
         func waitForDesktop() async throws {
             for _ in 0..<500 {
                 if workspace.opening == nil && workspace.loadingViews.isEmpty && !workspace.saving {
@@ -621,7 +683,12 @@ final class LinuxEngineSmokeTests: XCTestCase {
         let entry = try XCTUnwrap(workspace.info?.entry)
         let helper = try XCTUnwrap(workspace.info?.functions.first { $0.displayName == "analyze_text" })
         XCTAssertFalse(workspace.blocks.isEmpty)
+        workspace.selectDecompiler(.pdc)
         workspace.display(.pseudo)
+        try await waitForDesktop()
+        XCTAssertFalse(try XCTUnwrap(workspace.code).code.isEmpty)
+        // The prototype editor needs resolved function tokens from Ghidra.
+        workspace.selectDecompiler(.r2ghidra)
         try await waitForDesktop()
         let code = try XCTUnwrap(workspace.code)
         let call = try XCTUnwrap(code.functionReferences.values.joined().first { $0.name.contains("analyze_text") })

@@ -49,6 +49,8 @@ final class LinuxWorkspace {
     private(set) var selectedTypeID: TypeInfo.ID?
     var bytes: [UInt8] = []
     var hexBase: UInt64 = 0
+    var hexAnchor: UInt64?
+    var hexSelection: HexSelection { HexSelection(anchor: hexAnchor ?? address, cursor: address) }
     var logs = [String]()
     var functionFilter = ""
     var command = ""
@@ -94,6 +96,9 @@ final class LinuxWorkspace {
     var location: Location { Location(address: address, tab: tab) }
     var active: Bool { info != nil && opening == nil }
     var useGraph: Bool { graph && function != nil }
+    var instructionAddress: UInt64 {
+        selectedLine?.instructionAddress(containing: address) ?? address
+    }
     var selectedLine: Instruction? {
         guard tab == .disassembly, !loading, !renderFailed else { return nil }
         if useGraph {
@@ -164,9 +169,7 @@ final class LinuxWorkspace {
         pending = session
         openTask = Task {
             do {
-                let (path, edits, source) = try await Task.detached { try Database.open(url) }.value
-                try Task.checkCancellation()
-                let (loaded, strings, warnings) = try await session.open(path, restoring: edits)
+                let (path, edits, source, loaded, strings, warnings) = try await session.openDocument(url)
                 try Task.checkCancellation()
                 renderTask?.cancel()
                 engine.close()
@@ -316,6 +319,7 @@ final class LinuxWorkspace {
         if let source { activate(source) }
         searchTask?.cancel()
         pendingMemberJump = nil
+        hexAnchor = nil
         address = value
         operand = token
         member = token?.member
@@ -361,11 +365,17 @@ final class LinuxWorkspace {
     }
 
     func followReference(_ row: SymbolRow, memberHit: PseudocodeHit?) {
-        let view = tab == .pseudo ? Subview.pseudo : .disassembly
         dismiss()
-        navigate(row.address, in: view)
-        // A field token can point at a different instruction from the first on its line.
-        if view == .pseudo, let memberHit { pendingMemberJump = .exact(memberHit) }
+        guard let memberHit else {
+            navigate(row.address, in: tab == .pseudo ? .pseudo : .disassembly)
+            return
+        }
+        let start = memberHit.function.address
+        guard let info, info.function(at: start) == memberHit.function,
+              let backend = try? decompiler.memberBackend(in: info) else { return }
+        if backend != decompiler { selectDecompiler(backend, remember: false) }
+        navigate(info.function(at: row.address)?.address == start ? row.address : start, in: .pseudo)
+        pendingMemberJump = .exact(memberHit)
     }
 
     func refreshMember(_ old: MemberKey, as name: String? = nil) {
@@ -396,16 +406,16 @@ final class LinuxWorkspace {
 
     func display(_ view: Subview) { navigate(address, in: view) }
 
-    func selectDecompiler(_ backend: DecompilerBackend) {
+    func selectDecompiler(_ backend: DecompilerBackend, remember: Bool = true) {
         guard active, let info, edit == nil, resultTitle.isEmpty else { return }
         guard info.decompilers.contains(backend) else {
             error = backend.unavailableMessage
             return
         }
-        DecompilerBackend.preferred = backend
+        if remember { DecompilerBackend.preferred = backend }
         guard backend != decompiler else { return }
         decompiler = backend
-        log(backend.status(in: info))
+        log(remember ? backend.status(in: info) : "Using \(backend.title) to show member references.")
         memberIndex = MemberIndex()
         code = nil
         failedViews[.pseudo] = nil
@@ -485,6 +495,7 @@ final class LinuxWorkspace {
             let value = try await session.decompile(at: start, using: decompiler)
             try Task.checkCancellation()
             code = value
+            if value.usedPDCFallback { log("\(decompiler.title) returned no code at \(start.r2Address). Using pdc.") }
             if tab == .pseudo, decompiler == .kuna, let previous = selectedCall, let target = previous.address {
                 // A prototype edit can shift the declaration or change the caller's layout.
                 // Keep recursive calls distinct from the declaration of the same function.
@@ -518,6 +529,7 @@ final class LinuxWorkspace {
             let value = try await session.bytes(at: base, count: Int(count))
             try Task.checkCancellation()
             bytes = value
+            hexAnchor = nil
             hexBase = base
         case .types:
             let list = try await session.types()
@@ -538,16 +550,16 @@ final class LinuxWorkspace {
         }
     }
 
-    func persist() throws {
-        if let document { try database?.save(to: document) }
-        else { try database?.saveLocal() }
-    }
-
     func toggleBreakpoint() {
         guard active else { return }
-        debugger.toggleBreakpoint(address)
+        debugger.toggleBreakpoint(instructionAddress)
         database?.breakpoints = debugger.breakpoints
-        do { try persist() } catch { self.error = error.localizedDescription }
+        guard let database else { return }
+        Task { [engine, document] in
+            do { try await engine.persist(database, to: document) }
+            catch where engine === self.engine { self.error = error.localizedDescription }
+            catch { }
+        }
     }
 
     func query() {
@@ -556,7 +568,7 @@ final class LinuxWorkspace {
         command = ""
         log("> " + source)
         if source == "?" {
-            log("i iI iS ii ie is iz afl afi pdf pdg axt pd [count] px [count] s [symbol or address]")
+            log("i iI iS ii ie is iz afl afi pdf pdc pdg axt pd [count] px [count] s [symbol or address]")
         } else if source.hasPrefix("s ") {
             jump(String(source.dropFirst(2)))
         } else {

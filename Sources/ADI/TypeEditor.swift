@@ -83,7 +83,7 @@ extension Workspace {
             else if let name { log("Deleted local type \(name).") }
         }
         database?.typeEdits = edits
-        do { try persistEdits() }
+        do { try await persistEdits() }
         catch { failure = "The type changed in this session but could not be saved.\n\(error.localizedDescription)" }
         if types != nil || tab == .types {
             let updated = try? await session.types()

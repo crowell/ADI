@@ -129,7 +129,17 @@ final class KunaTests: XCTestCase {
     }
 
     func testExplicitPathMustBeAnExecutable() throws {
-        let path = URL(fileURLWithPath: CommandLine.arguments[0]).path
+        let runner = URL(fileURLWithPath: CommandLine.arguments[0])
+        #if os(Windows)
+        // Windows executable discovery expects an .exe, but XCTest runs a .xctest.
+        let files = FileManager.default
+        let executable = files.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".exe")
+        try files.copyItem(at: runner, to: executable)
+        defer { try? files.removeItem(at: executable) }
+        let path = executable.path
+        #else
+        let path = runner.path
+        #endif
         XCTAssertEqual(KunaJob.locate(in: ["ADI_KUNA": path])?.path, path)
         XCTAssertNil(KunaJob.locate(in: ["ADI_KUNA": "."]))
         XCTAssertNil(KunaJob.locate(in: ["ADI_KUNA": "./kuna"]))

@@ -6,6 +6,7 @@ DerivedData/
 *.xcuserstate
 xcuserdata/
 dist/
+*.rprj
 *.adi
 *.r2ida
 *.dSYM/

@@ -47,7 +47,7 @@ struct VariableJump: Identifiable {
 }
 
 extension DecompiledFunction {
-    /// pdgj annotations use byte offsets in the original UTF-8 buffer. Resolve
+    /// r2 annotations use byte offsets in the original UTF-8 buffer. Resolve
     /// them before removing leading blank lines or applying any display types.
     init(source: String, annotations: [[String: Any]], fields: [[String: Any]]? = nil) {
         let bytes = Array(source.utf8)
@@ -72,7 +72,9 @@ extension DecompiledFunction {
             let end = item["end"] as? Int ?? start
             switch item["type"] as? String {
             case "offset":
-                guard let address = (item["offset"] as? NSNumber)?.uint64Value, address != .max else { continue }
+                // r2dec emits decimal address strings.
+                let offset = (item["offset"] as? NSNumber)?.uint64Value ?? (item["offset"] as? String).flatMap(UInt64.init)
+                guard let address = offset, address != .max else { continue }
                 let row = line(of: start) - prefix
                 if lineAddresses[row] == nil { lineAddresses[row] = address }
                 if end > start { offsets[row, default: []].append((start..<end, address)) }

@@ -38,6 +38,11 @@ wait_for_request() {
     exit 1
 }
 
+wait_for_ghidra() {
+    # Newer r2 builds may route the plugin through pdc.
+    wait_for_request '\(pdgj @\|pdcj @ .* @e:cmd.pdc=pdg\)'
+}
+
 # xdotool returns once the keys are sent. Qt may still be updating the
 # filter and xclip exits immediately if nobody owns the selection yet.
 check_filter() {
@@ -54,6 +59,27 @@ check_filter() {
 
 wait_for_request "agfj @"
 window=$(timeout 5 xdotool search --sync --onlyvisible --name '^ADI$')
+xdotool windowfocus --sync "$window" mousemove --window "$window" 556 102 click 1
+wait_for_request "pxj "
+check_hex_copy() {
+    for i in $(seq 1 30); do
+        xdotool key ctrl+c sleep 0.1
+        copied=$(timeout 1 xclip -selection clipboard -o 2>/dev/null || true)
+        if echo "$copied" | grep -Eq "^([0-9A-F]{2} ){$(($1 - 1))}[0-9A-F]{2}$"; then return; fi
+    done
+    echo "Expected $1 hex bytes on the clipboard, got '$copied'" >&2
+    exit 1
+}
+# Adjacent ASCII cells are closer than the system tap threshold.
+xdotool mousemove 1035 142 mousedown 1 sleep 0.1 mousemove 1043 142 sleep 0.1 mouseup 1 sleep 0.3
+check_hex_copy 2
+xdotool mousemove 1035 142 click 1 sleep 0.3
+check_hex_copy 1
+# Drag down two rows at the same byte column. Both endpoints are included.
+xdotool mousemove 660 142 mousedown 1 sleep 0.1 mousemove 675 162 sleep 0.15 \
+        mousemove 660 182 sleep 0.15 mouseup 1 sleep 0.5
+check_hex_copy 33
+echo "ADI UI passed: ASCII click, short drag and multi-row hex selection and copy"
 xdotool windowfocus --sync "$window" mousemove --window "$window" 680 102 click 1
 wait_for_request tfj
 xdotool mousemove --window "$window" 368 136 click 1 type --delay 60 xnyg
@@ -81,7 +107,7 @@ xdotool mousemove --window "$window" 330 102 click 1
 wait_for_request "agfj @"
 : >"$home/requests"
 xdotool key F5
-wait_for_request "pdgj @"
+wait_for_ghidra
 xdotool key semicolon sleep 0.3 type --delay 40 "adi ui check"
 xdotool key Return
 
@@ -106,7 +132,7 @@ sleep 0.4
 xdotool mousemove 440 102 mousedown 1 sleep 0.1 mousemove 850 205 sleep 0.1 \
         mousemove 1230 365 sleep 0.2 mouseup 1
 wait_for_request "agfj @"
-wait_for_request "pdgj @"
+wait_for_ghidra
 
 # Drag the split header to the center to detach it, then click Dock.
 xdotool mousemove 955 102 mousedown 1 sleep 0.1 mousemove 830 210 sleep 0.1 \
@@ -138,7 +164,7 @@ xdotool mousemove 388 102 mousedown 1 sleep 0.1 mousemove 815 262 sleep 0.1 \
 wait_for_request "pxj "
 : >"$home/requests"
 xdotool mousemove 65 512 click 1
-wait_for_request "pdgj @"
+wait_for_ghidra
 wait_for_request "agfj @"
 wait_for_request "pxj "
 
@@ -198,7 +224,7 @@ ADI_R2="$home/r2" /src/.build/debug/ADI --sample &
 app=$!
 window_count 3
 wait_for_request tfj
-wait_for_request "pdgj @"
+wait_for_ghidra
 wait_for_request "pxj "
 python3 - <<'PY'
 import json, os, pathlib, subprocess

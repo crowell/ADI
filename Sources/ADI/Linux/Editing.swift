@@ -10,7 +10,7 @@ extension LinuxWorkspace {
             switch self {
             case .jump: "Jump to address or name"
             case .comment: "Edit comment"
-            case .save: "Save database as"
+            case .save: "Save as radare2 project (.rprj) or ADI database (.adi)"
             case .debug: "Run this program under LLDB?"
             case .name(let function): "Rename \(function.displayName)"
             case .prototype(let function): "Set prototype for \(function.displayName)"
@@ -28,6 +28,10 @@ extension LinuxWorkspace {
         dismiss()
         text = value
         edit = operation
+    }
+
+    func editComment() {
+        prompt(.comment, database?.comments[instructionAddress] ?? "")
     }
 
     func dismiss() {
@@ -76,6 +80,10 @@ extension LinuxWorkspace {
     // slot. A stale selection must never redirect N or Y to either one.
     private func canEditSelection() -> Bool {
         guard !loading, !renderFailed else { return false }
+        if tab == .pseudo, !decompiler.supportsEditing || code?.usedPDCFallback == true {
+            error = "Choose r2ghidra or Kuna to edit pseudocode."
+            return false
+        }
         if tab == .types, selectedTypeField == nil {
             error = "Select a struct or union member in Local Types."
             return false
@@ -225,7 +233,8 @@ extension LinuxWorkspace {
                     select(address)
                     render()
                 }
-                do { try persist() }
+                if case .save = edit { return }
+                do { if let database { try await engine.persist(database, to: document) } }
                 catch { self.error = "Could not save annotations. \(error.localizedDescription)" }
             } catch { editError = error.localizedDescription }
         }
@@ -234,15 +243,22 @@ extension LinuxWorkspace {
     private func apply(_ edit: Edit, _ value: String, at start: UInt64) async throws -> KunaUpdate? {
         switch edit {
         case .comment:
-            try await engine.comment(at: address, text: value)
-            database?.comments[address] = value.isEmpty ? nil : value
+            let site = instructionAddress
+            try await engine.comment(at: site, text: value)
+            database?.comments[site] = value.isEmpty ? nil : value
         case .save:
             let file = URL(fileURLWithPath: value).standardizedFileURL
-            guard file.pathExtension == "adi", file != binary else { throw TypeIssue("Choose a new .adi file.") }
+            guard let database else { throw CancellationError() }
             guard file == document || !FileManager.default.fileExists(atPath: file.path) else {
                 throw TypeIssue("That file exists. Choose another name.")
             }
-            try database?.save(to: file)
+            let previous = engine
+            let writer = try await previous.saveAs(file, edits: database)
+            guard !closing, previous === engine, self.database == database else { throw CancellationError() }
+            if writer !== previous {
+                engine = writer
+                previous.close()
+            }
             document = file
             log("Saved \(file.path)")
         case .name(let target):
@@ -378,12 +394,13 @@ extension LinuxWorkspace {
         searchTask = Task { [decompiler, memberIndex] in
             do {
                 if let member, let info {
-                    if tab == .pseudo, let code, let function, !function.isImport {
+                    let backend = try decompiler.memberBackend(in: info)
+                    if tab == .pseudo, backend == decompiler, let code, let function, !function.isImport {
                         memberIndex.record(FunctionMembers(code, in: function), at: function.address)
                     }
                     let owners = try await engine.memberOwners(for: member.owner)
                     try await memberIndex.search(member, in: info.functions.filter { !$0.isImport }, owners: owners,
-                        load: { try await self.engine.members(in: $0, using: decompiler) }, update: { results in
+                        load: { try await self.engine.members(in: $0, using: backend) }, update: { results in
                             guard !Task.isCancelled else { return }
                             self.memberHits = results.hits
                             self.hits = results.hits.map {

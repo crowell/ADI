@@ -88,7 +88,7 @@ struct WorkspaceToolbar: View {
         HStack(spacing: 2) {
             Grip()
             IconButton("folder.fill", "Open file (⌘O)", color: .orange) { model.chooseFile() }
-            IconButton("externaldrive.fill", "Save database as… (⌘S)", color: teal) { model.saveAs() }
+            IconButton("externaldrive.fill", "Save radare2 project as… (⌘S)", color: teal) { model.saveAs() }
             Grip()
             IconButton("arrowshape.backward.fill", "Jump back (Esc)", color: .orange) { model.move(forward: false) }
                 .disabled(model.history.previous.isEmpty)
@@ -215,11 +215,7 @@ struct NavigationBand: View {
     }
 
     private func jump(_ fraction: Double) {
-        guard let value = scale.address(fraction) else { return }
-        if let function = model.info?.function(at: value), model.tab != .hex {
-            model.navigate(to: function.address, in: model.tab == .pseudo ? .pseudo : .disassembly)
-        } else {
-            model.navigate(to: value, in: .hex)
-        }
+        guard let info = model.info, let target = scale.destination(fraction, in: info, from: model.tab) else { return }
+        model.navigate(to: target.address, in: target.tab)
     }
 }

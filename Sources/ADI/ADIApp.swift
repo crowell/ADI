@@ -72,8 +72,10 @@ struct AppMenus: Commands {
                 Button("Open WordCount Example") { model.open(sample) }
             }
             Divider()
-            Button("Save Database As…") { model.saveAs() }.keyboardShortcut("s").disabled(!model.active)
-            Button("Close Database") { model.closeFile() }.keyboardShortcut("w", modifiers: [.command, .shift])
+            Button("Save radare2 Project As…") { model.saveAs() }.keyboardShortcut("s").disabled(!model.active)
+            Button("Save ADI Database As…") { model.saveAs(legacy: true) }
+                .keyboardShortcut("s", modifiers: [.command, .shift]).disabled(!model.active)
+            Button("Close File") { model.closeFile() }.keyboardShortcut("w", modifiers: [.command, .shift])
                 .disabled(!model.active)
         }
         CommandGroup(after: .pasteboard) {

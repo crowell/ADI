@@ -35,7 +35,7 @@ extension Workspace {
     }
 
     var canEditPseudocode: Bool {
-        !loadingViews.contains(.pseudo) && viewErrors[.pseudo] == nil
+        decompiler.supportsEditing && !usedPDCFallback && !loadingViews.contains(.pseudo) && viewErrors[.pseudo] == nil
     }
 
     // A Kuna spelling alone can be a local call or an unresolved import.
@@ -169,13 +169,13 @@ extension Workspace {
                 presentTypeDialog(.function(owner), source: owner.displaySignature)
             }
         case .breakpoint:
-            toggleBreakpoint(target)
+            toggleBreakpoint(value ?? instructionAddress)
         case .rename:
             guard let (kind, address) = renameTarget(at: value) else { NSSound.beep(); return }
             dialogAddress = address
             dialog = kind
         case .comment:
-            dialogAddress = target
+            dialogAddress = value ?? (tab == .disassembly ? instructionAddress : address)
             dialog = .comment
         case .xrefs:
             if value == nil, let member = selectedAssemblyMember {
@@ -324,6 +324,8 @@ extension Workspace {
                     invalidatePrototypes()
                 }
                 refreshVariable(old, as: name, code: result.code, at: edit, using: .r2ghidra)
+            default:
+                throw TypeIssue("Choose r2ghidra or Kuna to rename pseudocode variables.")
             }
             log("Renamed \(old) to \(name) in \(info?.functions[index].displayName ?? edit.r2Address).")
         case .renameString:
@@ -344,13 +346,12 @@ extension Workspace {
             refresh()
         default: return
         }
-        do { try persistEdits() }
+        do { try await persistEdits() }
         catch { failure = "Unable to save annotations.\n" + error.localizedDescription }
     }
 
-    func persistEdits() throws {
-        if let databaseURL { try database?.save(to: databaseURL) }
-        else { try database?.saveLocal() }
+    func persistEdits() async throws {
+        if let database { try await engine.persist(database, to: databaseURL) }
     }
 
     func find() {
@@ -418,7 +419,7 @@ extension Workspace {
         switch input {
         case "clear": logs.removeAll()
         case "?", "help":
-            log("i  iI  iS  ii  ie  is  iz  afl  afi  pdf  pd [count]  px [count]  pdg  axt  s [address or name]  clear")
+            log("i  iI  iS  ii  ie  is  iz  afl  afi  pdf  pd [count]  px [count]  pdc  pdg  axt  s [address or name]  clear")
         case "s": log(address.r2Address)
         case _ where input.hasPrefix("s "):
             if let seek = destination(for: String(input.dropFirst(2))) {
@@ -444,6 +445,13 @@ extension Workspace {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let character = event.charactersIgnoringModifiers?.lowercased()
         if modifiers == .shift {
+            if tab == .hex, !registerInspectorFocused, !(window.firstResponder is NSTableView) {
+                switch event.keyCode {
+                case 123, 124: extendHexSelection(by: event.keyCode == 123 ? -1 : 1); return true
+                case 125, 126: extendHexSelection(by: event.keyCode == 125 ? 16 : -16); return true
+                default: break
+                }
+            }
             switch event.keyCode {
             case 122: show(.types); return true
             case 101 where debugger.active: debugger.stop(); return true

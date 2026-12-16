@@ -20,6 +20,7 @@ final class Workspace {
     var database: Database?
     var databaseURL: URL?
     var opening: URL?
+    var savingProject = false
     var failure: String?
     var recents = UserDefaults.standard.stringArray(forKey: "recentFiles") ?? []
     var logs: [String] = []
@@ -56,10 +57,20 @@ final class Workspace {
     var dialogAddress: UInt64 = 0
     var tabs = Subview.initial
     var tab = Subview.disassembly {
-        didSet { if tab != oldValue { selectedOperand = nil } }
+        didSet {
+            if tab != oldValue {
+                selectedOperand = nil
+                hexAnchor = nil
+            }
+        }
     }
     var address: UInt64 = 0 {
-        didSet { if address != oldValue { selectedOperand = nil } }
+        didSet {
+            if address != oldValue {
+                selectedOperand = nil
+                hexAnchor = nil
+            }
+        }
     }
     var history = NavigationHistory()
     var graphEnabled = true
@@ -92,9 +103,12 @@ final class Workspace {
     var instructions = [Instruction]()
     var blocks = [BasicBlock]()
     private(set) var decompiler = DecompilerBackend.r2ghidra
+    private(set) var usedPDCFallback = false
     var pseudocode = ""
     var rawBytes = [UInt8]()
     var base: UInt64 = 0
+    private var hexAnchor: UInt64?
+    var hexSelection: HexSelection { HexSelection(anchor: hexAnchor ?? address, cursor: address) }
     var strings: [SymbolRow]?
     var types: [TypeInfo]?
     var lineAddresses: [Int: UInt64] = [:]
@@ -105,7 +119,7 @@ final class Workspace {
     var function: FunctionInfo? { info?.function(at: address) }
     var section: SectionInfo? { info?.section(at: address) }
     var location: Location { Location(address: address, tab: tab) }
-    var active: Bool { info != nil && opening == nil }
+    var active: Bool { info != nil && opening == nil && !savingProject }
     var bits: Int { info?.bits ?? 64 }
 
     @ObservationIgnored var engine = R2Engine()
@@ -121,7 +135,7 @@ final class Workspace {
 
     func chooseFile() {
         let panel = NSOpenPanel()
-        panel.title = "Disassemble a new file"
+        panel.title = "Open Binary, Project or Database"
         panel.prompt = "Open"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -130,7 +144,7 @@ final class Workspace {
     }
 
     func open(_ input: URL) {
-        guard input.isFileURL else { return }
+        guard input.isFileURL, !savingProject else { return }
         cancelOpen()
         let newEngine = R2Engine()
         pending = newEngine
@@ -139,9 +153,7 @@ final class Workspace {
         dialog = nil
         loadTask = Task {
             do {
-                let (url, edits, documentURL) = try await Task.detached { try Database.open(input) }.value
-                try Task.checkCancellation()
-                let (loaded, restoredStrings, warnings) = try await newEngine.open(url, restoring: edits)
+                let (url, edits, documentURL, loaded, restoredStrings, warnings) = try await newEngine.openDocument(input)
                 let navigation = await Task.detached { [loaded] in AddressScale(info: loaded) }.value
                 try Task.checkCancellation()
                 closeFile()
@@ -176,7 +188,7 @@ final class Workspace {
                     log("Database: \(nameCount) \(nameLabel), \(edits.comments.count) \(commentLabel).")
                 }
                 warnings.forEach(log)
-                log("The initial autoanalysis has been finished.")
+                log(NativeProject.matches(input) ? "Loaded project \(input.path)" : "The initial autoanalysis has been finished.")
                 refresh()
             } catch {
                 newEngine.close()
@@ -233,24 +245,41 @@ final class Workspace {
         instructions = []
         blocks = []
         rawBytes = []
+        hexAnchor = nil
         history = NavigationHistory()
         tabs = Subview.initial
         tab = .disassembly
     }
 
-    func saveAs() {
-        guard let database, let binary else { return }
+    func saveAs(legacy: Bool = false) {
+        guard active, let binary else { return }
         let panel = NSSavePanel()
-        panel.title = "Save database as"
-        panel.allowedContentTypes = [UTType(Database.typeIdentifier) ?? UTType(filenameExtension: Database.fileExtension) ?? .json]
-        panel.nameFieldStringValue = binary.lastPathComponent + "." + Database.fileExtension
+        let suffix = legacy ? Database.fileExtension : NativeProject.fileExtension
+        let identifier = legacy ? Database.typeIdentifier : NativeProject.typeIdentifier
+        panel.title = legacy ? "Save ADI Database As" : "Save radare2 Project As"
+        panel.allowedContentTypes = [UTType(identifier) ?? UTType(filenameExtension: suffix) ?? .data]
+        panel.nameFieldStringValue = binary.lastPathComponent + "." + suffix
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            guard url.standardizedFileURL.resolvingSymlinksInPath() != binary else { throw CocoaError(.fileWriteFileExists) }
-            try database.save(to: url)
-            databaseURL = url
-            log("Saved analysis database to \(url.path)")
-        } catch { failure = error.localizedDescription }
+        Task {
+            do { try await saveDocument(to: url) }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
+    func saveDocument(to url: URL) async throws {
+        guard active, let database else { return }
+        savingProject = true
+        defer { savingProject = false }
+        let previous = engine
+        let writer = try await previous.saveAs(url, edits: database)
+        guard previous === engine, self.database == database else { throw CancellationError() }
+        databaseURL = url
+        if writer !== previous {
+            engine = writer
+            previous.close()
+            refresh()
+        }
+        log("Saved \(url.path)")
     }
 
     func log(_ message: String) {
@@ -260,9 +289,7 @@ final class Workspace {
 
     /// Debugger commands use the actual word. The two words share one screen row.
     var instructionAddress: UInt64 {
-        guard let line = line(at: address) else { return address }
-        if let second = line.secondAddress, address >= second { return second }
-        return line.address
+        line(at: address)?.instructionAddress(containing: address) ?? address
     }
 
     func displayAddress(_ value: UInt64) -> UInt64 { line(at: value)?.address ?? value }
@@ -311,6 +338,7 @@ final class Workspace {
 
     func navigate(to destination: UInt64, in view: Subview = .disassembly, record: Bool = true) {
         guard active else { return }
+        hexAnchor = nil
         selectedOperand = nil
         pendingMemberJump = nil
         variableJump = nil
@@ -339,7 +367,7 @@ final class Workspace {
     func select(_ destination: UInt64, in view: Subview? = nil) {
         selectedOperand = nil
         if let view { focus(view) }
-        if tab != .pseudo { NSApp?.keyWindow?.makeFirstResponder(nil) }
+        if tab != .pseudo && view != .hex { NSApp?.keyWindow?.makeFirstResponder(nil) }
         guard address != destination else { return }
         address = destination
         reconcileViews()
@@ -379,7 +407,7 @@ final class Workspace {
 
     func searchMembers(_ key: MemberKey, update: (MemberResults) -> Void) async throws {
         guard let info else { throw CancellationError() }
-        let index = memberIndex, backend = decompiler
+        let index = memberIndex, backend = try decompiler.memberBackend(in: info)
         let owners = try await engine.memberOwners(for: key.owner)
         let functions = backend == .kuna ? info.functions.filter { !$0.isImport } : info.functions
         try await index.search(key, in: functions, owners: owners, load: { [engine] function in
@@ -392,8 +420,10 @@ final class Workspace {
 
     func jumpToMember(_ key: MemberKey, hit: PseudocodeHit) {
         let start = hit.function.address
-        guard info?.function(at: start) == hit.function else { return }
-        let destination = hit.reference.address.flatMap { info?.function(at: $0)?.address == start ? $0 : nil } ?? start
+        guard let info, info.function(at: start) == hit.function,
+              let backend = try? decompiler.memberBackend(in: info) else { return }
+        if backend != decompiler { selectDecompiler(backend, remember: false) }
+        let destination = hit.reference.address.flatMap { info.function(at: $0)?.address == start ? $0 : nil } ?? start
         search = ""
         navigate(to: destination, in: .pseudo)
         pendingMemberJump = (start, VariableJump(reference: hit.reference, member: hit.member ?? key))
@@ -418,6 +448,18 @@ final class Workspace {
         value >= base && value - base < UInt64(rawBytes.count)
     }
 
+    func selectBytes(_ selection: HexSelection) {
+        guard containsByte(selection.anchor), containsByte(selection.cursor) else { return }
+        select(selection.cursor, in: .hex)
+        hexAnchor = selection.anchor
+    }
+
+    func extendHexSelection(by delta: Int) {
+        guard containsByte(address) else { return }
+        let next = min(rawBytes.count - 1, max(0, Int(address - base) + delta))
+        selectBytes(HexSelection(anchor: hexSelection.anchor, cursor: base + UInt64(next)))
+    }
+
     private func cancelRender(_ view: Subview) {
         renderTasks.removeValue(forKey: view)?.cancel()
         pendingAddress[view] = nil
@@ -437,18 +479,18 @@ final class Workspace {
         }
     }
 
-    func selectDecompiler(_ backend: DecompilerBackend) {
+    func selectDecompiler(_ backend: DecompilerBackend, remember: Bool = true) {
         guard active, let info, dialog == nil, typeDialog == nil, structDialog == nil else { return }
         guard info.decompilers.contains(backend) else {
             docking.bringMainForward()
             failure = backend.unavailableMessage
             return
         }
-        DecompilerBackend.preferred = backend
+        if remember { DecompilerBackend.preferred = backend }
         guard backend != decompiler else { return }
         decompiler = backend
         memberIndex = MemberIndex()
-        log(backend.status(in: info))
+        log(remember ? backend.status(in: info) : "Using \(backend.title) to show member references.")
         cancelRender(.pseudo)
         displayed[.pseudo] = nil
         viewErrors[.pseudo] = nil
@@ -458,6 +500,7 @@ final class Workspace {
 
     // Token ranges and pending jumps are specific to one decompiler's text.
     private func clearPseudocode() {
+        usedPDCFallback = false
         pseudocode = ""
         lineAddresses = [:]
         pseudoVariables = []
@@ -476,6 +519,8 @@ final class Workspace {
     }
 
     private func installPseudocode(_ result: DecompiledFunction, in function: FunctionInfo) {
+        usedPDCFallback = result.usedPDCFallback
+        if usedPDCFallback { log("\(decompiler.title) returned no code for \(function.displayName). Using pdc.") }
         pseudocode = result.code
         lineAddresses = result.lineAddresses
         pseudoVariables = result.variables
@@ -489,7 +534,7 @@ final class Workspace {
         variableJump = nil
         displayOnlyTypes = result.displayOnlyTypes
         unresolvedTypes = result.unresolvedTypes
-        if decompiler == .r2ghidra || !function.isImport {
+        if decompiler.supportsEditing && (decompiler == .r2ghidra || !function.isImport) {
             memberIndex.record(FunctionMembers(result, in: function), at: function.address)
         }
     }
@@ -721,6 +766,7 @@ final class Workspace {
                     let count = Int(min(2047, (range?.upperBound ?? UInt64.max) - from)) + 1
                     let data = try await engine.bytes(at: from, count: count)
                     try Task.checkCancellation()
+                    hexAnchor = nil
                     base = from
                     rawBytes = data
                     if !containsByte(at) { viewErrors[view] = "No bytes at \(at.r2Address)." }

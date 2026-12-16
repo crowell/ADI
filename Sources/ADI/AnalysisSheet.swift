@@ -351,10 +351,6 @@ struct AnalysisSheet: View {
         }
         .task(id: member) {
             guard let member else { return }
-            guard model.info?.decompilers.contains(model.decompiler) == true else {
-                error = model.decompiler.unavailableMessage
-                return
-            }
             do {
                 try await model.searchMembers(member) { found in
                     results = found
@@ -362,6 +358,8 @@ struct AnalysisSheet: View {
                         selected = found.hits.indices.first { filter.includes(found.hits[$0].reference.access) }
                     }
                 }
+            } catch let issue as TypeIssue {
+                error = issue.localizedDescription
             } catch {
                 guard !Task.isCancelled else { return }
                 results.total = results.scanned
@@ -388,7 +386,8 @@ struct AnalysisSheet: View {
     var shortcuts: some View {
         Grid(alignment: .leading, horizontalSpacing: 26, verticalSpacing: 7) {
             key("⌘O", "Open a binary or application")
-            key("⌘S", "Save an analysis database")
+            key("⌘S", "Save a radare2 project")
+            key("⇧⌘S", "Save an ADI database")
             key("Space", "Switch graph and text views")
             key("F5", "Decompile the current function")
             key("Tab", "Switch disassembly and pseudocode")

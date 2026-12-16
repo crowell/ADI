@@ -51,7 +51,7 @@ extension Workspace {
             locals.append(database?.originalStackType(edit) ?? edit)
             edits.stackTypes = locals
             database?.typeEdits = edits
-            do { try persistEdits() }
+            do { try await persistEdits() }
             catch { failure = "Could not save the stack variable type.\n\(error.localizedDescription)" }
             log("Set \(current.displayName) · \(target.name) to \(type).")
             await refreshAfterVariableType()
@@ -68,7 +68,7 @@ extension Workspace {
         let result = try await session.setKunaType(type, on: target, at: function.address)
         guard session === engine else { throw CancellationError() }
         database?.setKunaEdits(result.edits, at: function.address)
-        do { try persistEdits() }
+        do { try await persistEdits() }
         catch { failure = "Could not save the Kuna variable type.\n\(error.localizedDescription)" }
         log("Set \(function.displayName) · \(result.name) to \(type ?? "its inferred type").")
         refreshVariable(target.name, as: result.name, code: result.code, at: function.address, using: .kuna)
@@ -93,7 +93,7 @@ extension Workspace {
         let edit = try await session.setFrameType(type, at: slot, named: name)
         guard engine === session else { throw CancellationError() }
         database?.recordFrameType(edit, at: slot)
-        do { try persistEdits() }
+        do { try await persistEdits() }
         catch { failure = "Could not save the stack variable type.\n\(error.localizedDescription)" }
         log("Set \(function.displayName) · \(name) [\(slot.location)] to \(edit?.type ?? "its inferred type").")
         await refreshStack()
@@ -121,7 +121,7 @@ extension Workspace {
         guard session === engine else { throw CancellationError() }
         edits.temporaryTypes = locals.isEmpty ? nil : locals
         database?.typeEdits = edits
-        do { try persistEdits() }
+        do { try await persistEdits() }
         catch { failure = "Could not save the temporary type.\n\(error.localizedDescription)" }
         log("Set \(function.displayName) · \(target.name) to \(type ?? "its inferred type").")
         await refreshAfterVariableType()

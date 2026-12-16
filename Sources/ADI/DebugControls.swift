@@ -39,8 +39,12 @@ extension Workspace {
         }
         debugger.toggleBreakpoint(address)
         database?.breakpoints = debugger.breakpoints
-        do { try persistEdits() }
-        catch { failure = "Could not save breakpoints.\n" + error.localizedDescription }
+        guard let database else { return }
+        Task { [engine, databaseURL] in
+            do { try await engine.persist(database, to: databaseURL) }
+            catch where engine === self.engine { failure = "Could not save breakpoints.\n" + error.localizedDescription }
+            catch { }
+        }
     }
 
     func startOrResume() {

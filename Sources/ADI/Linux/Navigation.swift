@@ -8,6 +8,7 @@ struct NavigationBand: View {
     private struct Regions: Equatable {
         let sections: [SectionInfo]
         let functions: [FunctionInfo]
+        let mappings: [ClosedRange<UInt64>]
     }
 
     @State private var scale: AddressScale?
@@ -68,19 +69,15 @@ struct NavigationBand: View {
         }
         .font(.system(size: 12)).padding(.horizontal, 9).padding(.vertical, 4)
         .background(Ink.bar)
-        .onChange(of: Regions(sections: info.sections, functions: info.functions), initial: true) { _, _ in
+        .onChange(of: Regions(sections: info.sections, functions: info.functions, mappings: info.mappings), initial: true) { _, _ in
             hover = nil
             scale = AddressScale(info: info)
         }
     }
 
     private func jump(_ fraction: Double) {
-        guard let value = scale?.address(fraction) else { return }
-        if model.tab != .hex, let function = info.function(at: value) {
-            model.navigate(function.address, in: model.tab == .pseudo ? .pseudo : .disassembly)
-        } else {
-            model.navigate(value, in: .hex)
-        }
+        guard let target = scale?.destination(fraction, in: info, from: model.tab) else { return }
+        model.navigate(target.address, in: target.tab)
     }
 }
 

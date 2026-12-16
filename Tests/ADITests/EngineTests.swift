@@ -181,6 +181,38 @@ final class EngineTests: XCTestCase {
     }
     #endif
 
+    func testBuiltInPseudocodeAndLineMapping() async throws {
+        let binary = try compileSample()
+        let engine = R2Engine()
+        defer { engine.close() }
+        let info = try await engine.open(binary)
+        XCTAssertTrue(info.decompilers.contains(.pdc))
+        let code = try await engine.decompile(at: info.entry, using: .pdc)
+        XCTAssertTrue(code.code.contains("main"), code.code)
+        XCTAssertFalse(code.lineAddresses.isEmpty)
+        let console = try await engine.query("pdc", at: info.entry)
+        XCTAssertTrue(console.contains("main"))
+        let missing = try XCTUnwrap(DecompilerBackend(command: "missingPlugin"))
+        let fallback = try await engine.decompile(at: info.entry, using: missing)
+        XCTAssertTrue(fallback.usedPDCFallback)
+        XCTAssertEqual(fallback.code, code.code)
+        if info.decompilers.contains(.r2ghidra) {
+            let ghidra = try await engine.decompile(at: info.entry, using: .r2ghidra)
+            XCTAssertFalse(ghidra.variables.isEmpty)
+            let again = try await engine.decompile(at: info.entry, using: .pdc)
+            XCTAssertEqual(again.code, code.code)
+        }
+        for name in ["pdq", "pdd", "pdw"] {
+            let plugin = try XCTUnwrap(DecompilerBackend(command: name))
+            if info.decompilers.contains(plugin) {
+                let result = try await engine.decompile(at: info.entry, using: plugin)
+                XCTAssertFalse(result.usedPDCFallback, plugin.title)
+                XCTAssertFalse(result.code.isEmpty)
+                XCTAssertNotEqual(result.code, code.code)
+            }
+        }
+    }
+
     func testAnalysisAndNavigation() async throws {
         let binary = try compileSample()
         let engine = R2Engine()
@@ -802,6 +834,36 @@ final class EngineTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalTypesMemberSearchAndJumpWithPDCSelected() async throws {
+        let preference = DecompilerBackend.preferred
+        let model = Workspace()
+        defer {
+            model.closeFile()
+            DecompilerBackend.preferred = preference
+        }
+        let (_, read, _, _) = try await prepareMemberFixture(model)
+        model.show(.types)
+        model.selectDecompiler(.pdc)
+        for _ in 0..<500 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        model.selectedTypeMember = key
+        model.perform(.xrefs)
+        XCTAssertEqual(model.dialog, .memberReferences(key))
+        var results = MemberResults()
+        try await model.searchMembers(key) { results = $0 }
+        XCTAssertEqual(model.decompiler, .pdc)
+        let hit = try XCTUnwrap(results.hits.first { $0.function.address == read.address })
+        model.dialog = nil
+        model.jumpToMember(key, hit: hit)
+        for _ in 0..<500 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.tab, .pseudo)
+        XCTAssertEqual(model.decompiler, .r2ghidra)
+        XCTAssertEqual(model.selectedMember, key)
+        XCTAssertEqual(model.selectedReference, hit.reference)
+        XCTAssertEqual(DecompilerBackend.preferred, .pdc)
+    }
+
+    @MainActor
     func testLocalTypesFieldEditsRefreshBothCodePanesAndPersist() async throws {
         let preference = DecompilerBackend.preferred
         let model = Workspace()
@@ -1008,7 +1070,7 @@ final class EngineTests: XCTestCase {
         let otherType = try await fresh.memberType(for: other)
         XCTAssertEqual(fieldType, "int")
         XCTAssertEqual(otherType, "unsigned int")
-        for backend in reopened.info.decompilers {
+        for backend in reopened.info.decompilers where backend.supportsEditing {
             for function in [edit, read, reset, unrelated] {
                 let code = try await fresh.decompile(at: function.address, using: backend)
                 let key = function.address == unrelated.address ? other : renamed

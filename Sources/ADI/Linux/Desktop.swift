@@ -44,6 +44,7 @@ struct Desktop: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var preview: DockPreview?
     @FocusState private var filterFocus: Bool
+    @State private var clickedFunction: UInt64?
     @FocusState private var tableFocus: Subview?
     @FocusState private var consoleFocus: Bool
     @FocusState private var codeFocus: Subview?
@@ -148,7 +149,7 @@ struct Desktop: View {
     private var start: some View {
         VStack(spacing: 18) {
             Text("ADI").font(.system(size: 42, weight: .bold)).foregroundStyle(Ink.blue)
-            Text("Binary analysis with radare2, r2ghidra and Kuna").font(.title3)
+            Text("Binary analysis with radare2").font(.title3)
             HStack(spacing: 12) {
                 Button("Open file…") { model.choosing = true }.keyboardShortcut("o", modifiers: .control)
                 if let sample = model.sample { Button("Open WordCount") { model.open(sample) } }
@@ -180,7 +181,8 @@ struct Desktop: View {
                     }
                 }
                 .onChange(of: current, initial: true) { _, next in
-                    if let next { reader.scrollTo(next) }
+                    defer { clickedFunction = nil }
+                    if let next, next != clickedFunction { reader.scrollTo(next) }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }.background(Color.white)
@@ -188,6 +190,7 @@ struct Desktop: View {
 
     private func functionRow(_ function: FunctionInfo, active: Bool) -> some View {
         Button {
+            clickedFunction = function.address
             model.navigate(function.address, in: model.tab == .pseudo ? .pseudo : .disassembly)
         } label: {
             HStack(spacing: 6) {
@@ -422,6 +425,9 @@ struct Desktop: View {
         return HStack(spacing: 14) {
             Text(model.address.r2Address)
             Text(offset)
+            if model.tab == .hex, let anchor = model.hexAnchor, anchor != model.address {
+                Text("\(model.hexSelection.range.count) bytes").foregroundStyle(Ink.blue)
+            }
             if let token = model.operand { Text(token.text).foregroundStyle(Ink.blue) }
             if model.tab == .pseudo, let code = model.code {
                 if !code.unresolvedTypes.isEmpty {
@@ -445,7 +451,7 @@ struct Desktop: View {
         let current = model.decompiler
         return Menu(info.decompilers.contains(current) ? current.title : "Decompiler") {
             Text("Pseudocode decompiler")
-            ForEach(DecompilerBackend.allCases, id: \.self) { backend in
+            ForEach(DecompilerBackend.choices(in: info), id: \.self) { backend in
                 if info.decompilers.contains(backend) {
                     Toggle(backend.title, isOn: Binding(get: { current == backend },
                         set: { _ in model.selectDecompiler(backend) }))
@@ -520,7 +526,7 @@ struct Desktop: View {
         case "n": model.rename()
         case "x": model.xrefs()
         case "y": model.setType()
-        case ";": model.prompt(.comment, model.database?.comments[model.address] ?? "")
+        case ";": model.editComment()
         case "\u{f705}": model.toggleBreakpoint()
         case "\u{f708}": model.display(.pseudo)
         case "\u{f70a}": model.debugger.stepInto()
@@ -535,7 +541,7 @@ struct Desktop: View {
 extension LinuxWorkspace {
     func saveAs() {
         let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(binary?.lastPathComponent ?? "analysis")
-        prompt(.save, document?.path ?? file.appendingPathExtension("adi").path)
+        prompt(.save, document?.path ?? file.appendingPathExtension(NativeProject.fileExtension).path)
     }
 
     func run() {

@@ -22,9 +22,9 @@ struct Toolbar: View {
         }
         return HStack(spacing: compact ? 2 : 4) {
             Text("ADI").font(.system(size: 17, weight: .bold)).foregroundStyle(Ink.blue).padding(.trailing, 6)
-            action("Open", "Open binary or database (Ctrl+O)") { model.choosing = true }.disabled(debug.active)
+            action("Open", "Open binary, project or database (Ctrl+O)") { model.choosing = true }.disabled(debug.active)
             if model.active {
-                action("Save", "Save database as (Ctrl+S)") { model.saveAs() }
+                action("Save", "Save project or database as (Ctrl+S)") { model.saveAs() }
                 Divider().frame(height: 21)
                 action("←", "Back (Esc)") { model.historyMove(false) }.disabled(model.history.previous.isEmpty)
                 action("→", "Forward") { model.historyMove(true) }.disabled(model.history.next.isEmpty)
@@ -32,13 +32,13 @@ struct Toolbar: View {
                 action("Xrefs", "Cross references (X)") { model.xrefs() }
                 action("Name", "Rename (N)") { model.rename() }
                 action("Type", "Set type (Y)") { model.setType() }
-                action(";", "Edit comment (;)") { model.prompt(.comment, model.database?.comments[model.address] ?? "") }
+                action(";", "Edit comment (;)") { model.editComment() }
                 Divider().frame(height: 21)
                 action(model.tab == .disassembly && model.useGraph ? "Text" : "Graph", "Change disassembly view (Space)") {
                     if model.tab != .disassembly { model.graph = true; model.display(.disassembly) }
                     else { model.switchGraph() }
                 }
-                action("{ }", "Decompile (F5). Choose r2ghidra or Kuna in the status bar.") { model.display(.pseudo) }
+                action("{ }", "Decompile (F5). Choose a decompiler in the status bar.") { model.display(.pseudo) }
                 action("−", "Zoom out") { model.zoom = max(0.25, model.zoom / 1.15) }
                 action("+", "Zoom in") { model.zoom = min(3, model.zoom * 1.15) }
                 Divider().frame(height: 21)
@@ -196,7 +196,7 @@ struct DebugInspector: View {
                     Button("Into") { debug.stepInto() }
                     Button("Over") { debug.stepOver() }
                     Button("Out") { debug.stepOut() }
-                    Button("Run to") { debug.runTo(model.address) }
+                    Button("Run to") { debug.runTo(model.instructionAddress) }
                 }
             }.buttonStyle(.plain).foregroundStyle(Ink.blue).font(.system(size: 13, weight: .semibold))
             ScrollView {

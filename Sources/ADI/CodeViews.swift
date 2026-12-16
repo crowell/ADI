@@ -632,7 +632,7 @@ private final class CodeTextView: NSTextView {
             activateToken(contextToken)
         }
         let editableCall = listing == nil && contextToken.function.map(canEditFunction) == true
-        if listing == nil {
+        if listing == nil, decompiler.supportsEditing {
             let contextVariable = contextToken.variable
             if let member = contextToken.member {
                 add("Set type for \(member.qualifiedName)…", "y", .setType, forToken: true)
@@ -666,8 +666,8 @@ private final class CodeTextView: NSTextView {
         }
         menu.addItem(.separator())
         add("Toggle breakpoint", "\u{f705}", .breakpoint)
-        if listing != nil || decompiler == .r2ghidra ||
-            contextToken.member != nil || contextToken.variable != nil || editableCall {
+        if listing != nil || decompiler == .r2ghidra || editableCall ||
+            (decompiler.supportsEditing && (contextToken.member != nil || contextToken.variable != nil)) {
             if listing == nil, let name = contextToken.referenceName {
                 add("Rename \(name)…", "n", .rename, forToken: true)
             } else if let member = operand?.member {

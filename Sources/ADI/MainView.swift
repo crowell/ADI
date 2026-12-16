@@ -13,12 +13,15 @@ struct MainView: View {
             } else {
                 QuickStart(model: model)
             }
-            if let input = model.opening {
+            if model.savingProject {
+                Color.black.opacity(0.18).ignoresSafeArea()
+                ProgressView("Saving project…").padding(28).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            } else if let input = model.opening {
                 Color.black.opacity(0.18).ignoresSafeArea()
                 VStack(spacing: 16) {
                     ProgressView()
-                    Text("Analyzing \(input.lastPathComponent)").font(.headline).lineLimit(1)
-                    Text("Running radare2 autoanalysis…").foregroundStyle(.secondary)
+                    Text(input.lastPathComponent).font(.headline).lineLimit(1)
+                    Text(NativeProject.matches(input) ? "Loading radare2 project…" : "Running radare2 autoanalysis…").foregroundStyle(.secondary)
                     Button("Cancel") { model.cancelOpen() }.keyboardShortcut(.cancelAction)
                 }
                 .padding(28).frame(width: 360).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -130,7 +133,7 @@ private struct QuickStart: View {
             }
             .padding(.vertical, 18)
             HStack {
-                Text("radare2  ·  r2ghidra  ·  Kuna").foregroundStyle(.secondary)
+                Text("radare2  ·  pdc  ·  r2ghidra  ·  Kuna").foregroundStyle(.secondary)
                 Spacer()
                 Button("Clear recents") {
                     recent = nil
@@ -154,7 +157,7 @@ struct DecompilerChoices: View {
 
     var body: some View {
         if let info = model.info {
-            ForEach(DecompilerBackend.allCases, id: \.self) { backend in
+            ForEach(DecompilerBackend.choices(in: info), id: \.self) { backend in
                 Button { model.selectDecompiler(backend) } label: {
                     if !info.decompilers.contains(backend) {
                         Text("\(backend.title) (unavailable)…")
@@ -283,7 +286,7 @@ struct AnalysisInspector: View {
                     if model.function?.contains(destination) == true { model.select(destination, in: .pseudo) }
                 }, breakpoints: model.debugger.breakpoints, programCounter: pc,
                 action: { model.perform($0, at: $1) }, function: model.function,
-                decompiler: model.decompiler, canEditFunction: { model.editableFunction($0) != nil },
+                decompiler: model.usedPDCFallback ? .pdc : model.decompiler, canEditFunction: { model.editableFunction($0) != nil },
                 variables: model.pseudoVariables, selectToken: { token in
                     model.selectedVariable = token.variable
                     model.selectedMember = token.member

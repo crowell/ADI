@@ -1,14 +1,26 @@
 # Using ADI
 
-On **Linux and Windows**, choose **Open WordCount** if you built the sample. Use **Ctrl+O** to open a binary or saved database and **Ctrl+S** to save a database under a new name. Windows builds of WordCount may show generated names such as `sub_140001070`. Start with `main`.
+On **Linux and Windows**, choose **Open WordCount** if you built the sample. Use **Ctrl+O** to open a binary, radare2 project or ADI database. Press **Ctrl+S** to save a copy. Windows builds of WordCount may show generated names such as `sub_140001070`. Start with `main`.
 
-On **macOS**, choose **Sample** to inspect WordCount. Use **New** or **⌘O** to open a binary, application bundle or saved database. You can also drag a file onto the window. Open **ADI → About ADI** to check the version and build number.
+On **macOS**, choose **Sample** to inspect WordCount. Use **New** or **⌘O** to open a binary, application bundle, radare2 project or ADI database. You can also drag a file onto the window. Open **ADI → About ADI** to check the version and build number.
+
+## Save and open radare2 projects
+
+Press **⌘S** on macOS or **Ctrl+S** on Linux and Windows to save a native `.rprj` project. Open it again with **Open** or load it in radare2 with `prj load example.rprj` while the original binary is open. To bring work from radare2 into ADI, run `prj save example.rprj` in radare2 and open that file in ADI.
+
+Keep the original binary in place. ADI supports RPRJ versions 5 and 6 with one local binary. The first export from a binary or ADI database runs analysis again in a project session. Reopening an existing project loads its saved analysis directly, including function names, comments, types and breakpoints. ADI stores its display annotations in the same project. Subsequent edits automatically update the open project.
+
+If you edit a struct in radare2, reopen the project in ADI to pick up the new layout. ADI preserves breakpoint commands and conditions in the project file without running them. Removing a breakpoint also removes its saved actions.
+
+To save a separate `.adi` database, choose **File → Save ADI Database As** (**⇧⌘S**) on macOS. On Linux and Windows, use **Ctrl+S** and change the extension to `.adi`. This format keeps ADI annotations and reruns analysis when opened.
 
 ## Choose a decompiler
 
-Open a binary and press **F5**. Click the decompiler name at the bottom right to switch between **r2ghidra** and **Kuna**. On macOS you can also use **Options → Decompiler**. The current function refreshes in place. ADI remembers your choice across sessions and uses the available engine if your preferred one is missing. See [Kuna setup](../BUILDING.md#optional-kuna-decompiler).
+Open a binary and press **F5**. On first use, ADI selects r2ghidra if installed. Otherwise it uses radare2’s built-in `pdc`. Click the decompiler name at the bottom right to switch in place. On macOS you can also use **Options → Decompiler**.
 
-Kuna reads the binary locally. In either decompiler, click an argument or local in its declaration or in the function body. Press **N** to rename it, **Y** to set its C type or **X** to see its uses. Clear the name to restore the original. Choose **Use inferred type** to remove a type assignment.
+The menu includes decompilers that radare2 reports, such as **r2ghidra** (`pdg`), **r2dec** (`pdd`), **r2dq** (`pdq`) and **r2zword** (`pdw`). Reopen the file after installing a plugin. [Kuna](../BUILDING.md#optional-kuna-decompiler) runs separately on the local binary. ADI remembers your choice. If the preferred decompiler is missing or a radare2 plugin returns no code, ADI falls back to `pdc` without changing that preference.
+
+For editing, select **r2ghidra** or **Kuna**. In either one, click an argument or local in its declaration or in the function body. Press **N** to rename it, **Y** to set its C type or **X** to see its uses. Clear the name to restore the original. Choose **Use inferred type** to remove a type assignment.
 
 For example, in Kuna's WordCount `_main`, set the second argument to `char **` and name it `argv`. Kuna may combine two locals into `char *v1`. Click `v1` and press **N** to name it `inputText`. ADI updates its declaration and every use. In `count_char`, assign [WordStats](#work-with-types) as `WordStats *` to the first argument and press **X** on `digitCount` to find [reads and writes](#find-variable-and-member-references) across functions.
 
@@ -46,6 +58,12 @@ In **ADI View-A**, press **F5** on a function, then **⇧⌘D** to float **Pseud
 - Right-click the title or tab for **Dock to**. Drag the internal pane header when docking a floating window. The macOS title bar moves the window normally.
 - Double-click a pane header or use the overlapping windows button to float or redock. The red macOS close button returns a floating pane to its previous group. The small × in the pane header hides it.
 - Drag the dividers to resize groups. **Window → Save Desktop** saves the tabs, placements, pane sizes, debugger panes and display options for future sessions. **Restore Default Desktop** clears that saved layout. Floating window frames use macOS window autosave.
+
+## Select bytes in Hex View
+
+Drag through the hex digits or ASCII characters to select bytes across rows within the loaded page. Both columns highlight the same range. Click once to return to a single byte.
+
+Press **⌘C** on macOS or **Ctrl+C** on Linux and Windows to copy the selection as space-separated hex bytes. On macOS, **Shift-click** or use **Shift** with the arrow keys to extend the selection. Right-click for **Copy selection as ASCII**. Nonprintable bytes appear as dots.
 
 ## Work with types
 
@@ -147,7 +165,7 @@ Click a variable in pseudocode and press **X**. The list includes the declaratio
 
 In `arg1->digitCount`, press **X** on `digitCount` to find uses of that member across all analyzed functions. The results show the owning type, function, line, address and access kind. **Reads** and **Writes** both include read/write operations. **All** also includes address-taking. Two uses on the same line are separate jump targets. Pressing **X** on `arg1` still lists that variable's references within the current function.
 
-You can also start in **Local Types**. Select a struct or union, click a member in its layout, then press **X** or double-click the member.
+You can also start in **Local Types**. Select a struct or union, click a member in its layout, then press **X**. If your selected decompiler lacks field information, ADI uses r2ghidra or Kuna for the search. Jumping to a result shows that decompiler’s pseudocode and keeps your saved preference for the next session.
 
 The first lookup decompiles functions as needed. Jump to a result or cancel at any time. Subsequent searches reuse the index until you switch decompilers, edit the analysis or change files. Results include accesses that the selected decompiler can associate with a named type and member. Identical field names on unrelated types stay separate. For untyped pointers that still show raw offsets, assign the struct with **Y** in those functions and repeat the search.
 
@@ -187,7 +205,8 @@ Use Xcode with an instruction-breakpoint capable LLDB adapter. Check availabilit
 | ⌘F, ⌘G, ⇧⌘G | Find in the current view, next, previous |
 | ⌘+, ⌘−, ⌘0 | Zoom in, zoom out, fit graph or reset font |
 | ⌘L | Focus the r2 command line |
-| ⌘S | Save the database as a separate `.adi` file |
+| ⌘S | Save a radare2 project (`.rprj`) |
+| ⇧⌘S | Save an ADI database (`.adi`) |
 | ⌘/ | Show the keyboard reference |
 
 Pan by dragging the graph or the rectangle in Graph overview. Pinch or use Command-scroll to zoom. The small controls on a block change its color, edit a comment or collapse its instructions. These layout changes last for the current graph view.
@@ -200,15 +219,15 @@ To rename a string, click `aHelp` or its quoted literal in either disassembly vi
 
 **Options → Combine ARM64 ADRP + ADD into ADRL** controls folding of adjacent, same-register address loads. A separately targeted ADD stays visible. The combined row keeps both words, comments and breakpoint locations. LLDB still steps one machine instruction at a time. Turn folding off to edit each word separately.
 
-Open **View → Open Subviews** for Names, Strings, Segments and closed tabs. A double-click on a symbol or string follows it to disassembly or hex. The navigation band skips unmapped gaps. Clicking a function there jumps to its start. For data or an active hex view the band navigates to the byte.
+Open **View → Open Subviews** for Names, Strings, Segments and closed tabs. A double-click on a symbol or string follows it to disassembly or hex. The navigation band skips unmapped gaps. Click or drag to the address shown in the preview, including inside a function. Data opens in Hex View. If Hex View is active, it stays active for code too.
 
 The Output command line accepts a subset of read-only r2 queries. Type ? for the list. Queries run at the selected address. The commands pd and px accept a decimal count from 1 through 4096. The s command accepts a name or hex address. Up and Down recall commands.
 
 ## Storage and limits
 
-- ADI opens binaries read-only. It automatically saves names, comments, types and breakpoints in `~/Library/Application Support/ADI/Databases`. When you open a saved database or use **Save Database As**, further edits go to that file.
+- ADI opens binaries read-only. It automatically saves names, comments, types and breakpoints in `~/Library/Application Support/ADI/Databases`. When you open or save a project or database, further edits go to that file.
 - An `.adi` database contains JSON annotations and the original binary’s path, size and modification time. Keep the binary in place. ADI checks the file identity before it reruns analysis and restores annotations.
-- **Upgrading from R2IDA** — ADI copies your preferences once. If a binary has no ADI database, ADI looks for matching edits in `~/Library/Application Support/R2IDA/Databases`. You can also open a saved `.r2ida` file directly. Choose **Save Database As** to keep a separate `.adi` copy.
+- **Upgrading from R2IDA** — ADI copies your preferences once. If a binary has no ADI database, ADI looks for matching edits in `~/Library/Application Support/R2IDA/Databases`. You can also open a saved `.r2ida` file directly. Use [Save ADI Database As](#save-and-open-radare2-projects) to keep a separate `.adi` copy.
 - radare2 selects the architecture and recovers functions, stack variables and types. Line mapping depends on the addresses supplied by the selected decompiler.
 - Graphs above 1,000 blocks or 5,000 instructions fall back to linear disassembly. The linear listing shows the selected function with surrounding context, or an instruction window for very large functions. Hex pages cover up to 2 KiB. Find operates on the loaded view or filters the active table.
 - This version supports one active binary and one view of each kind. Docking uses fixed groups. The debugger launches local Mach-O executables supported by this Mac and its LLDB. Attaching to an existing process, remote debugging and disassembly of loaded system libraries are outside its scope.
