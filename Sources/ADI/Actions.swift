@@ -425,6 +425,13 @@ extension Workspace {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let character = event.charactersIgnoringModifiers?.lowercased()
         if modifiers == .shift {
+            if tab == .hex, !registerInspectorFocused, !(window.firstResponder is NSTableView) {
+                switch event.keyCode {
+                case 123, 124: extendHexSelection(by: event.keyCode == 123 ? -1 : 1); return true
+                case 125, 126: extendHexSelection(by: event.keyCode == 125 ? 16 : -16); return true
+                default: break
+                }
+            }
             switch event.keyCode {
             case 122: show(.types); return true
             case 101 where debugger.active: debugger.stop(); return true

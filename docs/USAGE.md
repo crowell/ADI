@@ -49,6 +49,12 @@ In **ADI View-A**, press **F5** on a function, then **⇧⌘D** to float **Pseud
 - Double-click a pane header or use the overlapping windows button to float or redock. The red macOS close button returns a floating pane to its previous group. The small × in the pane header hides it.
 - Drag the dividers to resize groups. **Window → Save Desktop** saves the tabs, placements, pane sizes, debugger panes and display options for future sessions. **Restore Default Desktop** clears that saved layout. Floating window frames use macOS window autosave.
 
+## Select bytes in Hex View
+
+On macOS, drag through the hex digits or ASCII characters to select bytes across rows. Both columns highlight the same range. **Shift-click** or hold **Shift** and use the arrow keys to extend the selection within the loaded page. Click once to return to a single byte.
+
+Press **⌘C** to copy the selection as space-separated hex bytes. Right-click for **Copy selection as ASCII**. Nonprintable bytes appear as dots.
+
 ## Work with types
 
 The following walkthroughs use the macOS menus, shortcuts and ARM64 sample. For the Qt desktop, see [Linux and Windows](#linux-and-windows).

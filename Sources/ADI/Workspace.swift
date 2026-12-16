@@ -56,10 +56,20 @@ final class Workspace {
     var dialogAddress: UInt64 = 0
     var tabs = Subview.initial
     var tab = Subview.disassembly {
-        didSet { if tab != oldValue { selectedOperand = nil } }
+        didSet {
+            if tab != oldValue {
+                selectedOperand = nil
+                hexAnchor = nil
+            }
+        }
     }
     var address: UInt64 = 0 {
-        didSet { if address != oldValue { selectedOperand = nil } }
+        didSet {
+            if address != oldValue {
+                selectedOperand = nil
+                hexAnchor = nil
+            }
+        }
     }
     var history = NavigationHistory()
     var graphEnabled = true
@@ -96,6 +106,8 @@ final class Workspace {
     var pseudocode = ""
     var rawBytes = [UInt8]()
     var base: UInt64 = 0
+    private var hexAnchor: UInt64?
+    var hexSelection: HexSelection { HexSelection(anchor: hexAnchor ?? address, cursor: address) }
     var strings: [SymbolRow]?
     var types: [TypeInfo]?
     var lineAddresses: [Int: UInt64] = [:]
@@ -234,6 +246,7 @@ final class Workspace {
         instructions = []
         blocks = []
         rawBytes = []
+        hexAnchor = nil
         history = NavigationHistory()
         tabs = Subview.initial
         tab = .disassembly
@@ -312,6 +325,7 @@ final class Workspace {
 
     func navigate(to destination: UInt64, in view: Subview = .disassembly, record: Bool = true) {
         guard active else { return }
+        hexAnchor = nil
         selectedOperand = nil
         pendingMemberJump = nil
         variableJump = nil
@@ -340,7 +354,7 @@ final class Workspace {
     func select(_ destination: UInt64, in view: Subview? = nil) {
         selectedOperand = nil
         if let view { focus(view) }
-        if tab != .pseudo { NSApp?.keyWindow?.makeFirstResponder(nil) }
+        if tab != .pseudo && view != .hex { NSApp?.keyWindow?.makeFirstResponder(nil) }
         guard address != destination else { return }
         address = destination
         reconcileViews()
@@ -417,6 +431,18 @@ final class Workspace {
 
     func containsByte(_ value: UInt64) -> Bool {
         value >= base && value - base < UInt64(rawBytes.count)
+    }
+
+    func selectBytes(_ selection: HexSelection) {
+        guard containsByte(selection.anchor), containsByte(selection.cursor) else { return }
+        select(selection.cursor, in: .hex)
+        hexAnchor = selection.anchor
+    }
+
+    func extendHexSelection(by delta: Int) {
+        guard containsByte(address) else { return }
+        let next = min(rawBytes.count - 1, max(0, Int(address - base) + delta))
+        selectBytes(HexSelection(anchor: hexSelection.anchor, cursor: base + UInt64(next)))
     }
 
     private func cancelRender(_ view: Subview) {
@@ -725,6 +751,7 @@ final class Workspace {
                     let count = Int(min(2047, (range?.upperBound ?? UInt64.max) - from)) + 1
                     let data = try await engine.bytes(at: from, count: count)
                     try Task.checkCancellation()
+                    hexAnchor = nil
                     base = from
                     rawBytes = data
                     if !containsByte(at) { viewErrors[view] = "No bytes at \(at.r2Address)." }
