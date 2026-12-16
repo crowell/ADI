@@ -187,13 +187,13 @@ private struct RegistersView: View {
         let selectedInk = isSelected && focused
         let value = item.value
         let hex = value.lowercased().hasPrefix("0x") ? String(value.dropFirst(2).prefix(while: \.isHexDigit)).uppercased() : ""
-        return HStack(spacing: 6) {
+        let row = HStack(spacing: 6) {
             Text(item.name.uppercased())
                 .foregroundStyle(selectedInk ? Color.white : Color(nsColor: style.labelColor))
                 .frame(width: nameWidth, alignment: .leading)
             Text(verbatim: hex.isEmpty ? value : hex)
                 .fontWeight(changed ? .bold : .regular)
-                .foregroundStyle(selectedInk ? .white : ink(for: item, target: target, changed: changed))
+                .foregroundStyle(selectedInk ? Color.white : ink(for: item, target: target, changed: changed))
                 .layoutPriority(1)
             if let label {
                 Text(verbatim: "→ " + label)
@@ -205,23 +205,30 @@ private struct RegistersView: View {
         .lineLimit(1)
         .frame(height: max(18, style.lineHeight + 3))
         .padding(.horizontal, 6)
-        .background(isSelected ? (focused ? Color.accentColor : Color.primary.opacity(0.12)) : .clear)
-        .contentShape(Rectangle())
-        .help(item.name + " = " + value + (changed ? "\nChanged since the previous stop" : ""))
-        .onTapGesture { selected = item.id; focused = true }
-        .simultaneousGesture(TapGesture(count: 2).onEnded {
-            if let target { model.followDebugValue(target) }
-        })
-        .contextMenu {
-            if let target {
-                Button("Jump to address") { model.followDebugValue(target) }
-                Button("Show in Hex View") { model.navigate(to: target, in: .hex) }
-                Divider()
+
+        let selectionColor = focused ? Color.accentColor : Color.primary.opacity(0.12)
+        let description = item.name + " = " + value
+        return row
+            .background(isSelected ? selectionColor : Color.clear)
+            .contentShape(Rectangle())
+            .help(description + (changed ? "\nChanged since the previous stop" : ""))
+            .onTapGesture {
+                selected = item.id
+                focused = true
             }
-            Button("Copy value") { copyText(value) }
-            Button("Copy register") { copyText(item.name + " = " + value) }
-            Button("Copy all registers") { copyText(session.registers.map { "\($0.name)\t\($0.value)" }.joined(separator: "\n")) }
-        }
+            .simultaneousGesture(TapGesture(count: 2).onEnded {
+                if let target { model.followDebugValue(target) }
+            })
+            .contextMenu {
+                if let target {
+                    Button("Jump to address") { model.followDebugValue(target) }
+                    Button("Show in Hex View") { model.navigate(to: target, in: .hex) }
+                    Divider()
+                }
+                Button("Copy value") { copyText(value) }
+                Button("Copy register") { copyText(description) }
+                Button("Copy all registers") { copyText(session.registers.map { "\($0.name)\t\($0.value)" }.joined(separator: "\n")) }
+            }
     }
 
     private func ink(for item: DebugValue, target: UInt64?, changed: Bool) -> Color {
