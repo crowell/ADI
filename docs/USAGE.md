@@ -133,9 +133,9 @@ In a call like `sym._is_digit(c)`, click the function name and press **N** to re
 
 ### Change a field type
 
-In r2ghidra or Kuna pseudocode, click `digitCount` in `stats->digitCount` or `stats.digitCount` and press **Y**. The dialog shows `WordStats.digitCount` and its current C type. Clicking `stats` and pressing **Y** edits the variable in this function instead.
+In **Local Types**, select `WordStats`, click the `digitCount` row in the member list and press **Y**. The dialog shows `WordStats.digitCount` and its current C type. Enter just the new type, such as `int`, `float`, `char *` or `char[16]`, then press **Return**. You can do this without opening a function.
 
-You can also start in ADI View by clicking `WordStats.digitCount` or the `digitCount` part of `var_28h.digitCount` and pressing **Y**. Enter only the new type, such as `int`, `float`, `char *` or `char[16]`, then press **Return**.
+The same shortcut works in ADI View on `WordStats.digitCount` or the `digitCount` part of `var_28h.digitCount`. In r2ghidra or Kuna pseudocode, click `digitCount` in `stats->digitCount` or `stats.digitCount` and press **Y**. Clicking `stats` and pressing **Y** edits the variable in this function instead.
 
 ADI updates **Local Types**, refreshes any open disassembly and pseudocode panes, and rebuilds **X** references on demand. Both decompilers use the updated definition across functions. The analysis database keeps the change across sessions. Unrelated structs with a field of the same name keep their own types.
 

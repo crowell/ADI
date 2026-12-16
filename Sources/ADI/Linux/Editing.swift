@@ -58,6 +58,10 @@ extension LinuxWorkspace {
     }
 
     var selectedTypeField: MemberKey? {
+        if tab == .types {
+            guard !loading, !renderFailed, let member, types.containsMember(member) else { return nil }
+            return member
+        }
         if tab == .disassembly {
             guard let operand, operand.member == member, selectedLine?.hasMemberOperand(operand) == true else { return nil }
             return member
@@ -72,6 +76,10 @@ extension LinuxWorkspace {
     // slot. A stale selection must never redirect N or Y to either one.
     private func canEditSelection() -> Bool {
         guard !loading, !renderFailed else { return false }
+        if tab == .types, selectedTypeField == nil {
+            error = "Select a struct or union member in Local Types."
+            return false
+        }
         if tab == .disassembly, member != nil || operand?.member != nil, selectedTypeField == nil {
             error = "Select a struct member in ADI View."
             return false
@@ -108,13 +116,15 @@ extension LinuxWorkspace {
     }
 
     func setType() {
-        guard let function, canEditSelection() else { return }
+        guard canEditSelection() else { return }
+        let function = self.function
         let backend = decompiler
         let kuna = tab == .pseudo && backend == .kuna
         let session = engine, site = address
         let variable = self.variable, stack = stackName, register = operand, target = targetFunction
         let called = selectedCall != nil
         let field = selectedTypeField
+        guard field != nil || function != nil else { return }
         let kunaTargets = kuna ? code?.kunaTargets : nil
         if kuna && field == nil {
             if called && target == nil {
@@ -131,12 +141,13 @@ extension LinuxWorkspace {
             do {
                 if let field {
                     let type = try await session.memberType(for: field)
-                    let list = try await session.types()
+                    let list = tab == .types ? nil : try await session.types()
                     guard !Task.isCancelled, session === engine, address == site, selectedTypeField == field else { return }
-                    updateTypes(list)
+                    if let list { updateTypes(list) }
                     prompt(.fieldType(field), type)
                     return
                 }
+                guard let function else { return }
                 let item: TypeTarget
                 if let stack {
                     item = try await session.frameTypeTarget(at: function.address, named: stack)
@@ -258,6 +269,9 @@ extension LinuxWorkspace {
                 info?.functions[i].signature = signature
             }
         case .field(let key), .fieldType(let key):
+            if tab == .types, selectedTypeField != key {
+                throw TypeIssue("Select the member again in Local Types.")
+            }
             if tab == .disassembly, selectedTypeField != key {
                 throw TypeIssue("Select the member again in ADI View.")
             }
@@ -267,7 +281,9 @@ extension LinuxWorkspace {
             let edits = database?.typeEdits ?? TypeEdits()
             let updated: TypeEdits
             if case .fieldType = edit {
-                let validateKuna = decompiler == .kuna && info?.decompilers.contains(.kuna) == true
+                // A Local Types edit belongs to the record, even when the
+                // current address is outside a function.
+                let validateKuna = tab != .types && decompiler == .kuna && info?.decompilers.contains(.kuna) == true
                 updated = try await engine.setMemberType(value, for: key, edits: edits, in: validateKuna ? start : nil).edits
             } else {
                 updated = try await engine.renameMember(key, to: value, edits: edits).edits
@@ -351,6 +367,7 @@ extension LinuxWorkspace {
 
     func xrefs() {
         guard !loading, !renderFailed else { return }
+        if tab == .types, selectedTypeField == nil { return }
         dismiss()
         if let selectedCall, callee == nil {
             log("Could not identify a unique target for \(selectedCall.name).")

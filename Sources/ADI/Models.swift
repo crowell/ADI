@@ -265,6 +265,14 @@ struct TypeInfo: Identifiable, Hashable, Sendable {
     var id: String { kind + ":" + name }
 }
 
+extension Array where Element == TypeInfo {
+    func containsMember(_ key: MemberKey) -> Bool {
+        contains { type in
+            type.name == key.owner && type.members.contains { $0.key == key }
+        }
+    }
+}
+
 struct DecompiledFunction: Sendable {
     var code: String
     var lineAddresses: [Int: UInt64]

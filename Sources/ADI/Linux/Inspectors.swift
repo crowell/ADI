@@ -115,8 +115,9 @@ struct TableView: View {
     let view: Subview
     @State private var filter = ""
     let focus: FocusState<Subview?>.Binding
-    @State private var type: TypeInfo?
     var body: some View {
+        let list = view == .types ? filteredTypes : []
+        let type = list.first { $0.id == model.selectedTypeID } ?? list.first
         GeometryReader { proxy in
             let width = proxy.size.width
             VStack(alignment: .leading, spacing: 0) {
@@ -134,7 +135,10 @@ struct TableView: View {
                     }
                     Spacer(minLength: 0)
                 }.padding(6).background(Ink.bar)
-                if view == .types { typeRows } else { symbols(width: width) }
+                    // Keep the filter out of the pane's focus proxy. Otherwise
+                    // selecting a member sends the next shortcut to the filter.
+                    .focusable(view == .types)
+                if view == .types { typeRows(list, current: type) } else { symbols(width: width) }
             }
         }
     }
@@ -171,11 +175,13 @@ struct TableView: View {
         }
     }
 
-    private var typeRows: some View {
+    private var filteredTypes: [TypeInfo] {
         let needle = filter
-        let list = needle.isEmpty ? model.types : model.types.filter { $0.name.localizedCaseInsensitiveContains(needle) }
-        let current = list.first(where: { $0.id == type?.id }) ?? list.first
-        return GeometryReader { proxy in
+        return needle.isEmpty ? model.types : model.types.filter { $0.name.localizedCaseInsensitiveContains(needle) }
+    }
+
+    private func typeRows(_ list: [TypeInfo], current: TypeInfo?) -> some View {
+        GeometryReader { proxy in
             if proxy.size.width < 500 {
                 VStack(spacing: 0) {
                     typeList(list, current: current).frame(height: proxy.size.height * 0.55)
@@ -190,13 +196,16 @@ struct TableView: View {
                 }
             }
         }
+        .onChange(of: current?.id) { _, id in
+            if model.tab == .types, id != model.selectedTypeID { model.select(model.address) }
+        }
     }
 
     private func typeList(_ list: [TypeInfo], current: TypeInfo?) -> some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(list) { item in
-                    Button { type = item } label: {
+                    Button { select(item) } label: {
                         HStack {
                             Text(item.name).lineLimit(1)
                             Spacer()
@@ -210,15 +219,35 @@ struct TableView: View {
         }
     }
 
+    private func select(_ record: TypeInfo, _ key: MemberKey? = nil) {
+        focus.wrappedValue = nil
+        model.selectType(record, member: key)
+    }
+
     private func declaration(_ current: TypeInfo) -> some View {
-        ScrollView([.horizontal, .vertical]) {
+        func action(_ label: String, _ hint: String, _ key: MemberKey, _ perform: @escaping () -> Void) -> some View {
+            Button {
+                select(current, key)
+                perform()
+            } label: {
+                Text(label).font(Ink.mono).foregroundStyle(Ink.blue)
+                    .frame(width: 26, height: 24).background(Ink.light)
+            }.buttonStyle(.plain).help(hint)
+        }
+        return ScrollView([.horizontal, .vertical]) {
             VStack(alignment: .leading, spacing: 7) {
                 Text(current.declaration).font(Ink.mono).fixedSize()
                 ForEach(current.members, id: \.key) { field in
-                    HStack {
-                        Text(field.label).font(Ink.mono)
-                        Button("X") { model.activate(view); model.member = field.key; model.xrefs() }
-                        Button("N") { model.activate(view); model.prompt(.field(field.key), field.key.name) }
+                    let selected = model.tab == .types && model.member == field.key
+                    HStack(spacing: 4) {
+                        Button { select(current, field.key) } label: {
+                            Text(field.label).font(Ink.mono).frame(minWidth: 192, alignment: .leading).padding(4)
+                                .foregroundStyle(selected ? Color.white : Ink.dark)
+                                .background(selected ? Ink.blue : Color.clear)
+                        }.buttonStyle(.plain)
+                        action("X", "Cross references", field.key, model.xrefs)
+                        action("N", "Rename member", field.key, model.rename)
+                        action("Y", "Set member type", field.key, model.setType)
                     }
                 }
             }.padding(12)

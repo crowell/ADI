@@ -91,30 +91,48 @@ extension Workspace {
 
     var canRename: Bool { active && renameTarget(at: nil) != nil }
 
-    private func typeTarget(at explicit: UInt64?) -> (function: FunctionInfo, member: MemberKey?)? {
-        if let explicit { return info?.function(at: explicit).map { ($0, nil) } }
+    private enum SetTypeTarget {
+        case member(MemberKey)
+        case stack(FunctionInfo, String)
+        case register(FunctionInfo, RegisterSelection)
+        case variable(String)
+        case prototype(FunctionInfo)
+    }
+
+    private func typeTarget(at explicit: UInt64?) -> SetTypeTarget? {
+        if let explicit { return info?.function(at: explicit).map(SetTypeTarget.prototype) }
+        // A layout row belongs to the type itself, even without a current function.
+        if tab == .types {
+            guard let key = selectedTypeMember, !loadingViews.contains(.types), viewErrors[.types] == nil,
+                  types?.containsMember(key) == true else { return nil }
+            return .member(key)
+        }
         if tab == .disassembly, let operand = selectedOperand {
+            guard let function else { return nil }
             if operand.member != nil {
-                guard let function, let member = selectedAssemblyMember else { return nil }
-                return (function, member)
+                return selectedAssemblyMember.map(SetTypeTarget.member)
             }
-            if operand.target == nil, selectedStackName == nil, selectedRegister == nil { return nil }
+            if let name = selectedStackName { return .stack(function, name) }
+            if let register = selectedRegister { return .register(function, register) }
+            if operand.target == nil { return nil }
         }
         if tab == .pseudo {
             guard canEditPseudocode else { return nil }
             if let member = selectedMember {
                 // A field hit can also identify its base. Never redirect a
                 // stale field selection to the variable or its function.
-                guard let function, let uses = pseudoMembers[member], !uses.isEmpty,
+                guard function != nil, let uses = pseudoMembers[member], !uses.isEmpty,
                       selectedReference.map({ uses.contains($0) }) ?? true else { return nil }
-                return (function, member)
+                return .member(member)
             }
-            if let selectedFunction { return editableFunction(selectedFunction).map { ($0, nil) } }
-            if decompiler == .kuna {
-                guard let selectedVariable, pseudoReferences[selectedVariable]?.isEmpty == false else { return nil }
+            if let selectedFunction { return editableFunction(selectedFunction).map(SetTypeTarget.prototype) }
+            if let selectedVariable {
+                guard function != nil, decompiler != .kuna || pseudoReferences[selectedVariable]?.isEmpty == false else { return nil }
+                return .variable(selectedVariable)
             }
+            if decompiler == .kuna { return nil }
         }
-        return function.map { ($0, nil) }
+        return function.map(SetTypeTarget.prototype)
     }
 
     var canSetType: Bool { active && typeTarget(at: nil) != nil }
@@ -136,17 +154,18 @@ extension Workspace {
         switch action {
         case .setType:
             if target != address { select(target) }
-            guard let (owner, member) = typeTarget(at: value) else { NSSound.beep(); return }
-            if let member {
-                dialogAddress = owner.address
+            guard let destination = typeTarget(at: value) else { NSSound.beep(); return }
+            switch destination {
+            case .member(let member):
+                dialogAddress = function?.address ?? address
                 dialog = .setMemberType(member)
-            } else if value == nil, let name = selectedStackName {
+            case .stack(let owner, let name):
                 structDialog = StructTypeDialog(function: owner, variable: name, creating: false, isFrame: true)
-            } else if value == nil, let register = selectedRegister {
+            case .register(let owner, let register):
                 structDialog = StructTypeDialog(function: owner, variable: nil, creating: false, register: register)
-            } else if value == nil, tab == .pseudo, selectedFunction == nil, let selectedVariable {
-                showStructTypes(variable: selectedVariable)
-            } else {
+            case .variable(let name):
+                showStructTypes(variable: name)
+            case .prototype(let owner):
                 presentTypeDialog(.function(owner), source: owner.displaySignature)
             }
         case .breakpoint:
@@ -265,13 +284,15 @@ extension Workspace {
             }
             let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let settingType = kind == .setMemberType(key)
-            if settingType, tab == .pseudo, typeTarget(at: nil)?.member != key {
-                throw TypeIssue("Select the member again in pseudocode.")
+            if settingType {
+                guard case .member(key) = typeTarget(at: nil) else {
+                    throw TypeIssue("The selected member has changed. Select \(key.qualifiedName) again.")
+                }
             }
             guard settingType || input != key.name else { return }
             guard let database else { throw CancellationError() }
             let edits = database.typeEdits ?? TypeEdits()
-            let validateKuna = decompiler == .kuna && info?.decompilers.contains(.kuna) == true
+            let validateKuna = tab != .types && decompiler == .kuna && info?.decompilers.contains(.kuna) == true
             let result = if settingType {
                 try await session.setMemberType(input, for: key, edits: edits, in: validateKuna ? edit : nil)
             } else {
@@ -469,6 +490,7 @@ extension Workspace {
             case "x": perform(.xrefs)
             case "n" where tab.isTable && !(tab == .types && selectedTypeMember != nil): return false
             case "n": perform(.rename)
+            case "y" where tab == .types && selectedTypeMember == nil: return false
             case "y": perform(.setType)
             case ";": perform(.comment)
             case "+" where graphVisible, "=" where graphVisible: changeZoom(1)

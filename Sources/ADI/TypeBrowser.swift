@@ -156,7 +156,7 @@ struct TypeBrowser: View {
     private func memberList(_ type: TypeInfo) -> some View {
         List(type.members, id: \.key, selection: $model.selectedTypeMember) { member in
             Text(verbatim: member.label).lineLimit(1).truncationMode(.middle)
-                .tag(member.key).help("\(member.key.qualifiedName) · Rename (N) · Cross references (X)")
+                .tag(member.key).help("\(member.key.qualifiedName) · Rename (N) · Set type (Y) · Cross references (X)")
         }
         .listStyle(.plain).environment(\.defaultMinListRowHeight, 20)
         .frame(minWidth: 130, idealWidth: 230, maxWidth: 300, maxHeight: .infinity)
@@ -166,6 +166,7 @@ struct TypeBrowser: View {
         .contextMenu(forSelectionType: MemberKey.self) { keys in
             if let key = keys.first {
                 Button("Rename \(key.qualifiedName)…") { perform(.rename, on: key) }
+                Button("Set type for \(key.qualifiedName)…") { perform(.setType, on: key) }
                 Button("Cross references to \(key.qualifiedName)…") { perform(.xrefs, on: key) }
                 Button("Copy member name") { copyText(key.name) }
             }

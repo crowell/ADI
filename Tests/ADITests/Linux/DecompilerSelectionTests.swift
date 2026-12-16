@@ -16,6 +16,36 @@ final class DecompilerSelectionTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalTypesSelectionRequiresACurrentField() async {
+        let model = workspace(kuna: false)
+        defer { model.close() }
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        let record = TypeInfo(name: key.owner, kind: "Struct", declaration: "struct WordStats { int digitCount; };",
+                              members: [.init(key: key, offset: 0, size: 4)])
+        let other = TypeInfo(name: "Other", kind: "Union", declaration: "union Other { int digitCount; };",
+                             members: [.init(key: .init(owner: "Other", name: key.name), offset: 0, size: 4)])
+        model.updateTypes([record, other])
+        model.selectType(record, member: key)
+        XCTAssertEqual(model.tab, .types)
+        XCTAssertEqual(model.selectedTypeField, key)
+        model.rename()
+        guard case .field(let picked) = model.edit else { return XCTFail("Expected the member editor") }
+        XCTAssertEqual(picked, key)
+        model.dismiss()
+        model.selectType(other)
+        XCTAssertNil(model.member)
+        model.setType()
+        XCTAssertNil(model.edit)
+        XCTAssertNil(model.searchTask, "Without a field, Y must not target the current function")
+
+        model.selectType(record, member: key)
+        model.updateTypes([other])
+        model.setType()
+        XCTAssertNil(model.selectedTypeField)
+        XCTAssertNil(model.searchTask, "A matching field name in another type must not revive the selection")
+    }
+
+    @MainActor
     func testUnavailableDecompilerPreservesSelectionAndPreference() async {
         let previous = DecompilerBackend.preferred
         let model = workspace(kuna: false)

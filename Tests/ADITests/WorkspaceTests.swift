@@ -211,6 +211,48 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalTypesRequiresACurrentMemberAndNeverFallsBackToTheFunction() async throws {
+        let model = Workspace()
+        defer { model.closeFile() }
+        model.info = info
+        model.tab = .types
+        model.address = 0x1004
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        let other = MemberKey(owner: "Other", name: key.name)
+        model.types = [key, other].map { field in
+            TypeInfo(name: field.owner, kind: "Struct", size: 4,
+                     declaration: "struct \(field.owner) { int digitCount; };",
+                     members: [.init(key: field, offset: 0, size: 4)])
+        }
+        XCTAssertFalse(model.canSetType)
+        model.selectedTypeMember = MemberKey(owner: "Deleted", name: key.name)
+        XCTAssertFalse(model.canSetType)
+        model.selectedTypeMember = key
+        model.loadingViews.insert(.types)
+        XCTAssertFalse(model.canSetType)
+        model.loadingViews.remove(.types)
+        model.viewErrors[.types] = "Failed to load types"
+        XCTAssertFalse(model.canSetType)
+        model.viewErrors[.types] = nil
+        XCTAssertTrue(model.canSetType)
+        model.perform(.setType, at: model.address)
+        XCTAssertNotNil(model.typeDialog, "An explicit function action still targets its prototype.")
+        model.typeDialog = nil
+        model.address = 0x8000
+        XCTAssertNil(model.function)
+        model.perform(.setType)
+        let dialog = try XCTUnwrap(model.dialog)
+        XCTAssertEqual(dialog, .setMemberType(key))
+        XCTAssertNil(model.typeDialog)
+        XCTAssertNil(model.structDialog)
+        model.selectedTypeMember = other
+        do {
+            try await model.edit(dialog, text: "float")
+            XCTFail("Edited a stale member")
+        } catch is TypeIssue {}
+    }
+
+    @MainActor
     func testAssemblyFieldActionsRequireTheCurrentOperand() async throws {
         let model = Workspace()
         defer { model.closeFile() }
