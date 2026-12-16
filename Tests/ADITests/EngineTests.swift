@@ -834,6 +834,87 @@ final class EngineTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalTypesFieldEditsRefreshBothCodePanesAndPersist() async throws {
+        let preference = DecompilerBackend.preferred
+        let model = Workspace()
+        defer {
+            model.closeFile()
+            DecompilerBackend.preferred = preference
+        }
+        let (_, _, reset, _) = try await prepareMemberFixture(model)
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        let other = MemberKey(owner: "Other", name: key.name)
+        let signatures = model.database?.typeEdits?.signatures
+        let hasKuna = model.info?.decompilers.contains(.kuna) == true
+        func waitForViews() async throws {
+            for _ in 0..<500 where model.loading { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(model.loading)
+            XCTAssertTrue(model.viewErrors.isEmpty, "\(model.viewErrors)")
+        }
+        func setField(_ type: String) async throws {
+            let location = model.location
+            XCTAssertTrue(model.canSetType)
+            model.perform(.setType)
+            let dialog = try XCTUnwrap(model.dialog)
+            XCTAssertEqual(dialog, .setMemberType(key))
+            try await model.edit(dialog, text: type)
+            model.dialog = nil
+            XCTAssertEqual(model.location, location)
+            XCTAssertEqual(model.selectedTypeMember, key)
+            let layout = try XCTUnwrap(model.types?.first { $0.name == key.owner })
+            XCTAssertTrue(layout.declaration.contains("\(type) digitCount;"), layout.declaration)
+            XCTAssertEqual(model.database?.typeEdits?.signatures, signatures)
+            XCTAssertNil(model.failure)
+        }
+
+        // Local Types must work off-code even when Kuna is selected.
+        model.navigate(to: 0, in: .types)
+        if hasKuna { model.selectDecompiler(.kuna) }
+        try await waitForViews()
+        XCTAssertNil(model.function)
+        model.selectedTypeMember = key
+        try await setField("int")
+
+        model.selectDecompiler(.r2ghidra)
+        model.dock.place(.view(.types), at: .rightLower)
+        model.dock.place(.view(.pseudo), at: .right)
+        model.navigate(to: reset.address, in: .types)
+        try await waitForViews()
+        XCTAssertTrue(model.visibleViews.isSuperset(of: [.types, .pseudo, .disassembly]))
+        XCTAssertNotNil(model.pseudoMembers[key], model.pseudocode)
+        if model.info?.arch == "arm64" {
+            let store = try XCTUnwrap(model.blocks.flatMap(\.instructions).first { $0.pointerMember == key })
+            // A four-byte store cannot name a field that now covers one byte.
+            try await setField("char")
+            XCTAssertNil(model.line(at: store.address)?.pointerMember)
+        }
+        try await setField("float")
+        XCTAssertTrue(model.pseudocode.contains("->digitCount = 0.0"), model.pseudocode)
+        if model.info?.arch == "arm64" {
+            XCTAssertTrue(model.blocks.flatMap(\.instructions).contains { $0.pointerMember == key })
+        }
+        model.perform(.xrefs)
+        XCTAssertEqual(model.dialog, .memberReferences(key))
+        model.dialog = nil
+        if hasKuna {
+            model.selectDecompiler(.kuna)
+            try await waitForViews()
+            XCTAssertNotNil(model.pseudoMembers[key], model.pseudocode)
+            XCTAssertTrue(model.pseudocode.contains("0.0"), model.pseudocode)
+        }
+
+        let saved = try Database.read(XCTUnwrap(model.databaseURL))
+        let fresh = R2Engine()
+        defer { fresh.close() }
+        let opened = try await fresh.open(XCTUnwrap(model.binary), restoring: saved)
+        XCTAssertEqual(opened.warnings, [])
+        let restored = try await fresh.memberType(for: key)
+        let untouched = try await fresh.memberType(for: other)
+        XCTAssertEqual(restored, "float")
+        XCTAssertEqual(untouched, "unsigned int")
+    }
+
+    @MainActor
     func testGhidraFieldTypeEditsDefinitionAcrossFunctionsAndReopen() async throws {
         let model = Workspace()
         defer { model.closeFile() }

@@ -122,8 +122,16 @@ final class TemporaryTypesTests: XCTestCase {
         XCTAssertEqual(model.dialog, .renameMember(backing))
         try await model.edit(try XCTUnwrap(model.dialog), text: old.name)
         model.dialog = nil
-        XCTAssertEqual(model.selectedTypeMember, MemberKey(owner: backing.owner, name: old.name))
+        let restoredKey = MemberKey(owner: backing.owner, name: old.name)
+        XCTAssertEqual(model.selectedTypeMember, restoredKey)
         XCTAssertNil(model.database?.typeEdits?.importedMemberEdits)
+        model.perform(.setType)
+        let fromLayout = try XCTUnwrap(model.dialog)
+        XCTAssertEqual(fromLayout, .setMemberType(restoredKey))
+        try await model.edit(fromLayout, text: "unsigned int")
+        model.dialog = nil
+        XCTAssertEqual(model.selectedTypeMember, restoredKey)
+        XCTAssertNil(model.database?.typeEdits?.importedMemberTypes)
         model.show(.pseudo)
         try await waitForPseudocode(model)
         XCTAssertTrue(model.pseudocode.contains("totals->digits"))

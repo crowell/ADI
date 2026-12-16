@@ -71,6 +71,23 @@ wait_for_request tfj
 xdotool mousemove --window "$window" 368 136 click 1 type --delay 60 xnyg
 check_filter xnyg "Local Types"
 
+# Create a known layout, filter the list, then click the third member.
+# Y must leave the filter unchanged and open the editor for digitCount.
+: >"$home/requests"
+xdotool mousemove --window "$window" 579 136 click 1 sleep 0.4
+printf '%s' 'struct WordStats { int words; int letters; int digitCount; };' | xclip -selection clipboard
+xdotool key ctrl+v sleep 0.2 mousemove --window "$window" 944 560 click 1
+wait_for_request tfj
+xdotool mousemove --window "$window" 368 136 click 1 key ctrl+a type --delay 50 WordStats
+xdotool sleep 0.3 mousemove --window "$window" 880 328 click 1 sleep 0.3 key y sleep 0.5
+check_filter int "Member type"
+: >"$home/requests"
+xdotool type --delay 50 float
+xdotool key Return
+wait_for_request tfj
+xdotool mousemove --window "$window" 368 136 click 1
+check_filter WordStats "Local Types after editing"
+
 : >"$home/requests"
 xdotool mousemove --window "$window" 330 102 click 1
 wait_for_request "agfj @"
@@ -87,7 +104,9 @@ for _ in range(100):
     for path in folder.glob("*.adi"):
         saved = json.loads(path.read_text())
         if saved["path"] == os.environ["ADI_SAMPLE"] and "adi ui check" in saved["comments"]:
-            print("ADI UI passed: Local Types filter, F5, comment autosave")
+            declarations = saved["typeEdits"]["declarations"]
+            assert any("struct WordStats" in d and "float digitCount;" in d for d in declarations), declarations
+            print("ADI UI passed: Local Types filter, member type shortcut, F5, comment autosave")
             raise SystemExit(0)
     time.sleep(0.1)
 raise SystemExit("Comment was not saved for WordCount")

@@ -177,6 +177,65 @@ final class LinuxEngineSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalTypesFieldEditsWithoutFunctionRefreshSplitsAndPersist() async throws {
+        let previous = DecompilerBackend.preferred
+        let model = LinuxWorkspace()
+        defer {
+            model.close()
+            DecompilerBackend.preferred = previous
+        }
+        let (function, document) = try await loadGhidraFields(in: model)
+        let signature = model.database?.typeEdits?.signatures[function.address]
+        let key = MemberKey(owner: "WordStats", name: "digitCount")
+        if model.info?.decompilers.contains(.kuna) == true { model.selectDecompiler(.kuna) }
+        model.navigate(0, in: .types)
+        try await waitForDesktop(model)
+        XCTAssertNil(model.function)
+        let record = try XCTUnwrap(model.types.first { $0.name == key.owner })
+        model.selectType(record, member: key)
+        model.setType()
+        await model.searchTask?.value
+        guard case .fieldType(let field) = model.edit else { return XCTFail("Missing Local Types field editor") }
+        XCTAssertEqual(field, key)
+        XCTAssertEqual(model.text, "int")
+        let index = model.memberIndex
+        model.text = "uint32_t"
+        model.submit()
+        try await waitForDesktop(model)
+        XCTAssertFalse(index === model.memberIndex)
+        XCTAssertEqual(model.selectedTypeID, record.id)
+        XCTAssertEqual(model.selectedTypeField, key)
+        XCTAssertTrue(model.types.contains { $0.id == record.id && $0.declaration.contains("uint32_t digitCount") })
+
+        model.selectDecompiler(.r2ghidra)
+        model.navigate(function.address, in: .disassembly)
+        model.place(.view(.pseudo), at: .site(.right))
+        model.place(.view(.types), at: .site(.bottom))
+        try await waitForDesktop(model)
+        model.selectType(try XCTUnwrap(model.types.first { $0.id == record.id }), member: key)
+        model.rename()
+        let renamed = MemberKey(owner: key.owner, name: "digits")
+        model.text = renamed.name
+        model.submit()
+        try await waitForDesktop(model)
+        XCTAssertEqual(model.selectedTypeField, renamed)
+        model.setType()
+        await model.searchTask?.value
+        XCTAssertEqual(model.text, "uint32_t")
+        model.text = "unsigned int"
+        model.submit()
+        try await waitForDesktop(model)
+        XCTAssertEqual(model.selectedTypeField, renamed)
+        XCTAssertNotNil(model.code?.memberReferences[renamed])
+        if model.info?.isARM == true, model.info?.bits == 64 {
+            XCTAssertTrue(model.blocks.flatMap(\.instructions).contains { $0.pointerMember == renamed })
+        }
+        let saved = try Database.read(document)
+        XCTAssertEqual(saved.typeEdits?.signatures[function.address], signature)
+        XCTAssertTrue(saved.typeEdits?.declarations.contains { $0.contains("unsigned int digits;") } == true)
+    }
+
+    @MainActor
     func testGhidraFieldTypeTargetsTheClickedMemberAndPersists() async throws {
         let previous = DecompilerBackend.preferred
         let model = LinuxWorkspace()

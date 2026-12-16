@@ -386,6 +386,9 @@ struct Desktop: View {
             }
             .onChange(of: model.operand) { _, _ in if model.tab == view { codeFocus = view } }
             .onChange(of: model.reference) { _, _ in if model.tab == view { codeFocus = view } }
+            .onChange(of: model.member) { _, key in
+                if view == .types && model.tab == view && key != nil { codeFocus = view }
+            }
             .onChange(of: model.edit == nil && model.resultTitle.isEmpty) { _, ready in
                 if ready && model.tab == view { codeFocus = view }
             }
@@ -393,7 +396,8 @@ struct Desktop: View {
     }
 
     @ViewBuilder private func inspector(_ view: Subview) -> some View {
-        if model.loadingViews.contains(view) {
+        // Keep the type filter and scroll position while refreshing a field.
+        if model.loadingViews.contains(view) && (view != .types || model.types.isEmpty) {
             Text("Loading \(view.rawValue)…").padding()
         } else if let message = model.failedViews[view] {
             VStack(alignment: .leading) {

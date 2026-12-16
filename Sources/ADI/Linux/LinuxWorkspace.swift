@@ -46,6 +46,7 @@ final class LinuxWorkspace {
     var stringTable: [SymbolRow]?
     var tables = [Subview: [SymbolRow]]()
     var types: [TypeInfo] = []
+    private(set) var selectedTypeID: TypeInfo.ID?
     var bytes: [UInt8] = []
     var hexBase: UInt64 = 0
     var hexAnchor: UInt64?
@@ -185,6 +186,7 @@ final class LinuxWorkspace {
                 instructions = []
                 bytes = []
                 types = []
+                selectedTypeID = nil
                 stringTable = strings
                 memberIndex = MemberIndex()
                 command = ""
@@ -341,6 +343,13 @@ final class LinuxWorkspace {
         selectedCall = selection.function
     }
 
+    func selectType(_ record: TypeInfo, member key: MemberKey? = nil) {
+        activate(.types)
+        select(address)
+        selectedTypeID = record.id
+        if let key, record.members.contains(where: { $0.key == key }) { member = key }
+    }
+
     func navigate(_ value: UInt64, in view: Subview = .disassembly, record: Bool = true) {
         guard active else { return }
         if record { history.visit(from: location, to: Location(address: value, tab: view)) }
@@ -364,7 +373,9 @@ final class LinuxWorkspace {
 
     func refreshMember(_ old: MemberKey, as name: String? = nil) {
         let key = MemberKey(owner: old.owner, name: name ?? old.name)
-        if tab == .disassembly, member == old {
+        if tab == .types, member == old {
+            member = key
+        } else if tab == .disassembly, member == old {
             select(address, AssemblyToken(text: key.name, member: key))
         } else if tab == .pseudo, member == old {
             // Editing a member can shift later columns on the same line. Track the
@@ -441,8 +452,8 @@ final class LinuxWorkspace {
                 }
                 guard !Task.isCancelled else { return }
                 loadingViews.remove(view)
-                // A narrower field may no longer cover this load or store.
-                if view == .disassembly, tab == view, operand?.member != nil, selectedTypeField == nil {
+                // A layout change can remove a field or its assembly operand.
+                if tab == view, view == .disassembly || view == .types, member != nil, selectedTypeField == nil {
                     select(address)
                 }
             }
