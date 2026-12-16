@@ -60,6 +60,16 @@ jobs:
         run: |
           . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
           swift test --skip-build
+      - name: Save the tested Windows executables for local previews
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-x64-preview
+          retention-days: 7
+          if-no-files-found: error
+          include-hidden-files: true
+          path: |
+            .build/debug/ADI.exe
+            .build/debug/WordCount.exe
       - name: Run ADI in a Windows container
         if: always() && hashFiles('windows.png') != ''
         timeout-minutes: 15
