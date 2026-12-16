@@ -576,7 +576,7 @@ final class Workspace {
     }
 
     func refreshMember(_ old: MemberKey, as name: String, owners: Set<String>) async {
-        let session = engine
+        let session = engine, backend = decompiler
         let selected = tab == .pseudo && selectedMember == old
         let base = selectedVariable
         let ordinal = selectedReference.flatMap { pseudoMembers[old]?.firstIndex(of: $0) }
@@ -598,7 +598,7 @@ final class Workspace {
         if let picked = selectedTypeMember, owners.contains(picked.owner), picked.name == old.name {
             selectedTypeMember = tab == .types ? MemberKey(owner: picked.owner, name: name) : nil
         }
-        guard selected, start == function?.address,
+        guard selected, backend == decompiler, tab == .pseudo, canEditPseudocode, start == function?.address,
               let refs = pseudoMembers[key], !refs.isEmpty else { return }
         let exact = ordinal.flatMap { refs.indices.contains($0) ? refs[$0] : nil }
         let ref = exact ?? refs.first { $0.address == address } ?? refs[0]

@@ -52,7 +52,9 @@ extension Workspace {
         if explicit == nil, tab == .pseudo {
             guard canEditPseudocode else { return nil }
             if let member = selectedMember {
-                guard decompiler == .r2ghidra, pseudoMembers[member]?.isEmpty == false else { return nil }
+                // A field token also carries its base for Y. N belongs to
+                // the field or to nothing if its metadata became stale.
+                guard pseudoMembers[member]?.isEmpty == false else { return nil }
                 return (.renameMember(member), function?.address ?? address)
             }
             if let token = selectedFunction {

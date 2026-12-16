@@ -67,7 +67,11 @@ final class LinuxWorkspace {
     var memberHits: [PseudocodeHit]?
     var resultTitle = ""
     var memberIndex = MemberIndex()
-    @ObservationIgnored private var pendingMemberJump: PseudocodeHit?
+    private enum MemberJump {
+        case exact(PseudocodeHit)
+        case renamed(MemberKey, occurrence: Int, base: String?)
+    }
+    @ObservationIgnored private var pendingMemberJump: MemberJump?
     @ObservationIgnored var searchTask: Task<Void, Never>?
     @ObservationIgnored private var openTask: Task<Void, Never>?
     @ObservationIgnored private var pending: R2Engine?
@@ -352,7 +356,17 @@ final class LinuxWorkspace {
         dismiss()
         navigate(row.address, in: view)
         // A field token can point at a different instruction from the first on its line.
-        if view == .pseudo { pendingMemberJump = memberHit }
+        if view == .pseudo, let memberHit { pendingMemberJump = .exact(memberHit) }
+    }
+
+    func refreshMember(_ old: MemberKey, as name: String) {
+        // Renaming can shift later columns on the same line. Track the
+        // occurrence within this owner's references across the refresh.
+        let occurrence = reference.flatMap { code?.memberReferences[old]?.firstIndex(of: $0) }
+        let base = variable
+        select(address)
+        pendingMemberJump = .renamed(MemberKey(owner: old.owner, name: name), occurrence: occurrence ?? 0, base: base)
+        render()
     }
 
     func historyMove(_ forward: Bool) {
@@ -461,12 +475,19 @@ final class LinuxWorkspace {
                     ?? (candidates.count == 1 ? candidates.first : nil)
                 reference = selectedCall
             }
-            if let hit = pendingMemberJump {
+            if let jump = pendingMemberJump {
                 pendingMemberJump = nil
-                if hit.function.address == start, let key = hit.member,
-                   value.memberReferences[key]?.contains(hit.reference) == true {
+                switch jump {
+                case .exact(let hit):
+                    guard hit.function.address == start, let key = hit.member,
+                          value.memberReferences[key]?.contains(hit.reference) == true else { return }
                     member = key
                     reference = hit.reference
+                case .renamed(let key, let occurrence, let base):
+                    guard let refs = value.memberReferences[key], refs.indices.contains(occurrence) else { return }
+                    member = key
+                    reference = refs[occurrence]
+                    variable = base
                 }
             }
         case .hex:

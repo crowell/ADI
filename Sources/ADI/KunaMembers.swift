@@ -1,5 +1,32 @@
 import Foundation
 
+/// Kuna reads debug names from the input file, independently of r2's type
+/// database. Track the original spelling by slot so chained renames and
+/// reusing a vacated name on another field do not cascade.
+struct KunaMemberNames {
+    private var originals = [String: [Int: String]]()
+    private var names = [MemberKey: String]()
+
+    mutating func record(_ edit: ImportedMemberEdit, owners: Set<String>) {
+        let original = originals[edit.owner]?[edit.index] ?? edit.original
+        originals[edit.owner, default: [:]][edit.index] = original
+        for owner in owners {
+            names[MemberKey(owner: owner, name: original)] = edit.name == original ? nil : edit.name
+        }
+    }
+
+    func apply(to code: inout DecompiledFunction, supplied: [LocalDeclaration] = []) throws {
+        guard !names.isEmpty, !code.memberReferences.isEmpty else { return }
+        // A successfully supplied layout already carries the edited names.
+        let declared = Set(supplied.map(\.name))
+        var replacements = [MemberKey: String]()
+        for key in code.memberReferences.keys where !declared.contains(key.owner) {
+            replacements[key] = names[key]
+        }
+        try code.displayNames([:], members: replacements)
+    }
+}
+
 /// Kuna can emit a field without its enclosing type. Resolve that case only
 /// through an annotated variable or a previously resolved member of this line.
 private struct KunaMemberTypes {

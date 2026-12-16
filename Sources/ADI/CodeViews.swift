@@ -665,7 +665,7 @@ private final class CodeTextView: NSTextView {
         menu.addItem(.separator())
         add("Toggle breakpoint", "\u{f705}", .breakpoint)
         if listing != nil || decompiler == .r2ghidra ||
-            (contextToken.member == nil && (contextToken.variable != nil || editableCall)) {
+            contextToken.member != nil || contextToken.variable != nil || editableCall {
             if listing == nil, let name = contextToken.referenceName {
                 add("Rename \(name)…", "n", .rename, forToken: true)
             } else if let member = operand?.member {

@@ -54,6 +54,42 @@ final class KunaMemberTests: XCTestCase {
         XCTAssertEqual(code.memberReferences[current]?.first?.access, .read)
     }
 
+    func testImportedNamesFollowSlotsWithoutTouchingOtherFieldsOrLiterals() throws {
+        let owner = "type_0x123"
+        let alias = "WordStats"
+        var names = KunaMemberNames()
+        func change(_ index: Int, _ from: String, _ to: String) {
+            let edit = ImportedMemberEdit(owner: owner, kind: "struct", index: index, descriptor: "int,\(index * 4),0",
+                                          original: from, name: to)
+            names.record(edit, owners: [owner, alias])
+        }
+        change(0, "digitCount", "previous")
+        change(1, "other", "digitCount")
+        change(0, "previous", "numberOfDigits")
+
+        let prefix = "/* 🔥 */ stats->"
+        let second = prefix + "digitCount = stats->"
+        let third = second + "other + unrelated."
+        let end = third + #"digitCount; log("digitCount", "#
+        var code = DecompiledFunction(code: end + "stats);", lineAddresses: [:])
+        let other = MemberKey(owner: owner, name: "other")
+        let unrelated = MemberKey(owner: "Unrelated", name: "digitCount")
+        code.memberReferences[key] = [token(key.name, after: prefix, at: 42)]
+        code.memberReferences[other] = [token(other.name, after: second, at: 44)]
+        code.memberReferences[unrelated] = [token(unrelated.name, after: third, at: 46)]
+        code.functionReferences[0] = [token("log", after: third + "digitCount; ", at: 50)]
+        code.variables = ["stats"]
+        code.references["stats"] = [token("stats", after: end, at: 48)]
+        try names.apply(to: &code)
+        XCTAssertEqual(code.code, #"/* 🔥 */ stats->numberOfDigits = stats->digitCount + unrelated.digitCount; log("digitCount", stats);"#)
+        XCTAssertEqual(code.memberReferences[MemberKey(owner: alias, name: "numberOfDigits")]?.first?.address, 42)
+        XCTAssertEqual(code.memberReferences[MemberKey(owner: owner, name: "digitCount")]?.first?.address, 44)
+        XCTAssertEqual(code.memberReferences[unrelated]?.first?.address, 46)
+        for ref in code.memberReferences.values.joined() { XCTAssertNotNil(ref.range(in: code.code)) }
+        XCTAssertNotNil(code.functionReferences[0]?.first?.range(in: code.code))
+        XCTAssertNotNil(code.references["stats"]?.first?.range(in: code.code))
+    }
+
     func testExplicitOwnerWinsAndUnknownReceiversStayUnresolved() {
         let prefix = "p->digitCount + "
         let last = prefix + "factory(p)->digitCount + "

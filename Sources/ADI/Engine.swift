@@ -744,6 +744,7 @@ private final class Session: @unchecked Sendable {
     let binary: URL
     let kuna: URL?
     var kunaEdits = [UInt64: [KunaEdit]]()
+    private var kunaMemberNames = KunaMemberNames()
     private(set) var renamedFunctions = [UInt64: String]()
     private let process = Process()
     private let input = Pipe()
@@ -1097,6 +1098,7 @@ private extension Session {
         guard !descriptor.isEmpty, saved == nil || saved == edit else {
             throw TypeIssue("The layout of \(owner) has changed.")
         }
+        let owners = try memberOwners().related(to: owner)
         members[index] = new
         try command("tk \(key).\(new)=$\(key).\(old)")
         do {
@@ -1108,6 +1110,7 @@ private extension Session {
                 throw TypeIssue("Radare2 did not accept the new member name.")
             }
             try command("tk \(key).\(old)=")
+            kunaMemberNames.record(edit, owners: owners)
             return edit
         } catch {
             _ = try? command("tk [\(index)]\(key)=\(old)")
@@ -1257,8 +1260,10 @@ private extension Session {
 
     func inferKuna(_ job: KunaJob, at address: UInt64) throws -> DecompiledFunction {
         guard let kuna else { throw EngineError(DecompilerBackend.kuna.unavailableMessage) }
-        return try job.run(executable: kuna, binary: binary, address: address, names: renamedFunctions,
-                           declarations: localTypes)
+        var code = try job.run(executable: kuna, binary: binary, address: address, names: renamedFunctions,
+                               declarations: localTypes)
+        try kunaMemberNames.apply(to: &code)
+        return code
     }
 
     func checkKunaPrototype(_ declaration: FunctionDeclaration, at address: UInt64, caller: UInt64?,
@@ -1294,10 +1299,12 @@ private extension Session {
             }
         }
         func run(_ directives: [String], _ dependencies: Set<String>, _ targets: [TypeTarget]) throws -> DecompiledFunction {
-            let declarations = try kunaDeclarations(for: required.union(dependencies))
+            let declarations = try kunaDeclarations(for: required.union(dependencies), in: inferred)
             let definitions = declarations.map { "typedef " + $0.source.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-            return try job.run(executable: kuna, binary: binary, address: address, names: renamedFunctions,
-                               declarations: declarations, assertions: definitions + signatures + directives, inferredTargets: targets)
+            var code = try job.run(executable: kuna, binary: binary, address: address, names: renamedFunctions,
+                                   declarations: declarations, assertions: definitions + signatures + directives, inferredTargets: targets)
+            try kunaMemberNames.apply(to: &code, supplied: declarations)
+            return code
         }
         // Calling conventions and argument types can change which locals
         // exist. Resolve local overrides against that new variable table.
@@ -1331,8 +1338,13 @@ private extension Session {
 
     /// Send only the transitive dependencies of this function's assignments.
     /// Imported definitions go through the same grammar as user-defined types.
-    private func kunaDeclarations(for names: Set<String>) throws -> [LocalDeclaration] {
+    private func kunaDeclarations(for names: Set<String>, in inferred: DecompiledFunction) throws -> [LocalDeclaration] {
+        guard !names.isEmpty else { return [] }
         let local = Dictionary(uniqueKeysWithValues: localTypes.map { ($0.name, $0) })
+        // Kuna rejects attempts to redefine types it already loaded from
+        // debug information, including typedefs of anonymous structures.
+        var knownRecords = Set(inferred.memberReferences.keys.map(\.owner))
+        knownRecords.formUnion(inferred.kunaTargets.compactMap { try? TemporaryAssignment($0.type).base })
         var result = [LocalDeclaration]()
         var seen = Set<String>()
         func include(_ name: String, depth: Int) throws {
@@ -1343,6 +1355,7 @@ private extension Session {
             if let defined = local[name] {
                 declaration = defined
             } else {
+                if knownRecords.contains(name) { return }
                 let kind = try text("tk \(name)")
                 if kind == "type" {
                     // Kuna does not include stdint.h in its C parser.

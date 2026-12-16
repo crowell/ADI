@@ -186,8 +186,12 @@ final class WorkspaceTests: XCTestCase {
         let ref = VariableReference(name: field.name, line: 1, column: 6, address: model.address, access: .read)
         model.selectedMember = field
         model.selectedReference = ref
+        XCTAssertFalse(model.canRename, "A stale member must not redirect N to its base.")
         model.pseudoMembers = [field: [ref]]
-        XCTAssertFalse(model.canRename, "N on a field must not rename its base or the enclosing function.")
+        XCTAssertTrue(model.canRename)
+        model.perform(.rename)
+        XCTAssertEqual(model.dialog, .renameMember(field))
+        model.dialog = nil
         model.perform(.xrefs)
         XCTAssertEqual(model.dialog, .memberReferences(field))
         model.dialog = nil
@@ -266,20 +270,63 @@ final class WorkspaceTests: XCTestCase {
         model.jumpToMember(key, hit: hit)
         XCTAssertEqual(model.variableJump?.reference, hit.reference)
 
+        // The read is the second occurrence on the same line. The new name
+        // shifts its column, and N must keep this occurrence selected.
+        let range = try XCTUnwrap(model.pseudocode.range(of: key.name, options: .backwards))
+        let token = PseudocodeMapping.selection(at: range.lowerBound.utf16Offset(in: model.pseudocode),
+                                               in: model.pseudocode, onLine: hit.reference.line,
+                                               names: model.pseudoVariables, variables: model.pseudoReferences,
+                                               members: model.pseudoMembers, functions: model.pseudoFunctions)
+        XCTAssertEqual(token.member, key)
+        XCTAssertEqual(token.reference, hit.reference)
+        XCTAssertEqual(token.variable, "stats")
+        model.selectedVariable = token.variable
+        model.types = try await model.engine.types()
+        let newKey = MemberKey(owner: key.owner, name: "numberOfDigits")
+        model.perform(.rename)
+        let renameField = try XCTUnwrap(model.dialog)
+        XCTAssertEqual(renameField, .renameMember(key))
+        try await model.edit(renameField, text: newKey.name)
+        model.dialog = nil
+        XCTAssertNil(model.pseudoMembers[key])
+        let renamedAccesses = try XCTUnwrap(model.pseudoMembers[newKey])
+        XCTAssertEqual(renamedAccesses.map(\.access), [.write, .read])
+        XCTAssertEqual(model.selectedMember, newKey)
+        XCTAssertEqual(model.selectedVariable, "stats")
+        XCTAssertEqual(model.selectedReference, renamedAccesses.last)
+        XCTAssertEqual(model.variableJump?.member, newKey)
+        XCTAssertEqual(model.variableJump?.reference, renamedAccesses.last)
+        let layout = try XCTUnwrap(model.types?.first { $0.name == key.owner })
+        XCTAssertTrue(layout.members.contains { $0.key == newKey })
+        XCTAssertFalse(layout.members.contains { $0.key == key })
+        model.perform(.xrefs)
+        XCTAssertEqual(model.dialog, .memberReferences(newKey))
+        try await model.searchMembers(newKey) { results = $0 }
+        let newHits = results.hits.filter { $0.function.address == function.address }
+        XCTAssertEqual(newHits.map(\.reference), renamedAccesses)
+        XCTAssertTrue(newHits.allSatisfy { $0.context.contains("stats->numberOfDigits") })
+        try await model.searchMembers(key) { results = $0 }
+        XCTAssertTrue(results.hits.isEmpty)
+        model.dialog = nil
+
         let saved = try Database.read(document)
         XCTAssertNil(saved.variableNames)
         XCTAssertNil(saved.typeEdits?.signatures[function.address])
+        let definitions = try XCTUnwrap(saved.typeEdits).declarations.map(LocalDeclaration.init)
+        XCTAssertEqual(definitions.first { $0.name == key.owner }?.members, ["words", "letters", newKey.name])
         let fresh = R2Engine()
         defer { fresh.close() }
-        _ = try await fresh.open(binary, restoring: saved)
+        let reopened = try await fresh.open(binary, restoring: saved)
+        XCTAssertTrue(reopened.warnings.isEmpty, "\(reopened.warnings)")
         let restored = try await fresh.decompile(at: function.address, using: .kuna)
         XCTAssertEqual(restored.code, model.pseudocode)
-        XCTAssertEqual(restored.memberReferences[key], accesses)
+        XCTAssertEqual(restored.memberReferences[newKey], renamedAccesses)
+        XCTAssertNil(restored.memberReferences[key])
         let typed = try await model.engine.kunaTargets(at: function.address)
         let target = try XCTUnwrap(typed.first { $0.name == "stats" })
         XCTAssertTrue(target.hasOverride)
         try await model.updateKunaType(nil, on: target, in: function)
-        XCTAssertNil(model.pseudoMembers[key])
+        XCTAssertNil(model.pseudoMembers[newKey])
         XCTAssertTrue(model.pseudoVariables.contains("stats"))
         XCTAssertNil(model.failure)
     }

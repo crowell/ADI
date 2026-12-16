@@ -3,8 +3,8 @@ import Foundation
 extension DecompiledFunction {
     /// Apply names after type overrides. Work from the original annotations so
     /// two renames cannot cascade, even when a field has the same spelling.
-    mutating func displayNames(_ names: [String: String]) throws {
-        guard !names.isEmpty else { return }
+    mutating func displayNames(_ names: [String: String], members: [MemberKey: String] = [:]) throws {
+        guard !names.isEmpty || !members.isEmpty else { return }
         func renamed(_ name: String) -> String { names[name] ?? name }
         let nextVariables = Set(variables.map(renamed))
         guard nextVariables.count == variables.count else {
@@ -52,12 +52,17 @@ extension DecompiledFunction {
                       let range = use.range(in: lines[row]) else { throw stale }
                 output += source.substring(with: NSRange(location: cursor, length: use.column - cursor))
                 let name: String
-                if case .variable = token { name = renamed(use.name) } else { name = use.name }
+                switch token {
+                case .variable: name = renamed(use.name)
+                case .member(let key): name = members[key] ?? use.name
+                case .function: name = use.name
+                }
                 output += name
                 let next = VariableReference(name: name, line: row, column: use.column + shift,
                                              address: use.address, access: use.access)
                 switch token {
-                case .member(let member): fields[member, default: []].append(next)
+                case .member(let member):
+                    fields[MemberKey(owner: member.owner, name: name), default: []].append(next)
                 case .variable: locals[name, default: []].append(next)
                 case .function: functions[row, default: []].append(next)
                 }

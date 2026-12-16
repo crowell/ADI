@@ -49,7 +49,6 @@ final class EngineTests: XCTestCase {
         try await engine.setLocalTypes([definition])
         var database = try Database(binary: binary)
         database.typeEdits = TypeEdits(declarations: [definition])
-        let key = MemberKey(owner: "WordStats", name: "digitCount")
         for (index, function) in functions.enumerated() {
             let address = function.address
             let targets = try await engine.kunaTargets(at: address)
@@ -62,19 +61,42 @@ final class EngineTests: XCTestCase {
             XCTAssertTrue(update.code.code.contains("\(alias)->digitCount"), update.code.code)
             database.setKunaEdits(update.edits, at: address)
         }
+        // One reader uses a parameter override, the writer a saved prototype
+        // and via_local a recovered temporary. All three share the same type.
+        let writer = functions[1]
+        let signature = try await engine.updatePrototype("void \(writer.displayName)(WordStats *stats, unsigned int value);",
+            at: writer.address, using: .kuna)
+        database.typeEdits?.signatures[writer.address] = signature.source
+        database.setKunaEdits(try XCTUnwrap(signature.kunaEdits), at: writer.address)
+        let original = MemberKey(owner: "WordStats", name: "digitCount")
+        let key = MemberKey(owner: original.owner, name: "numericCharacters")
+        let change = try await engine.renameMember(original, to: key.name, edits: XCTUnwrap(database.typeEdits))
+        database.typeEdits = change.edits
+        for function in functions {
+            let body = try await engine.decompile(at: function.address, using: .kuna)
+            XCTAssertNil(body.memberReferences[original])
+            XCTAssertNotNil(body.memberReferences[key], body.code)
+            XCTAssertFalse(body.code.contains("->digitCount"))
+        }
         do {
             try await engine.setLocalTypes([])
             XCTFail("Removed a type used by Kuna")
         } catch is TypeIssue {}
         let fresh = R2Engine()
         defer { fresh.close() }
-        _ = try await fresh.open(binary, restoring: database)
+        let reopened = try await fresh.open(binary, restoring: database)
+        XCTAssertTrue(reopened.warnings.isEmpty, "\(reopened.warnings)")
+        if reopened.info.decompilers.contains(.r2ghidra) {
+            let shared = try await fresh.decompile(at: writer.address, using: .r2ghidra)
+            XCTAssertTrue(shared.code.contains("->numericCharacters"), shared.code)
+        }
         var results = MemberResults()
         try await MemberIndex().search(key, in: functions,
             load: { try await fresh.members(in: $0, using: .kuna) },
             update: { results = $0 })
         XCTAssertEqual(results.incomplete, 0)
         XCTAssertEqual(results.hits.map(\.reference.access), [.read, .write, .write, .read])
+        XCTAssertTrue(results.hits.allSatisfy { $0.context.contains("->numericCharacters") })
         XCTAssertEqual(results.hits.map(\.function.address), functions.map(\.address) + [functions[2].address])
         let address = functions[0].address
         let saved = try await fresh.decompile(at: address, using: .kuna)

@@ -213,6 +213,58 @@ final class LinuxEngineSmokeTests: XCTestCase {
         XCTAssertTrue(model.text.contains("character"), model.text)
     }
 
+    func testKunaImportedFieldRenameSurvivesTypedefAndDatabaseRestore() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["ADI_KUNA"] != nil, "Set ADI_KUNA for the Kuna debug type test.")
+        let binary = try compileWordCount()
+        let engine = R2Engine()
+        defer { engine.close() }
+        let info = try await engine.open(binary)
+        let functions = try ["count_char", "count_words", "print_summary"].map { name in
+            try XCTUnwrap(info.functions.first { $0.displayName == name })
+        }
+        let old = MemberKey(owner: "Counts", name: "digits")
+        let key = MemberKey(owner: "Counts", name: "digitCount")
+        let address = functions[0].address
+        let initial = try await engine.decompile(at: address, using: .kuna)
+        let accesses = try XCTUnwrap(initial.memberReferences[old], initial.code)
+        let renamed = try await engine.renameMember(old, to: key.name, edits: TypeEdits())
+        let change = try XCTUnwrap(renamed.edits.importedMemberEdits?.first)
+        XCTAssertTrue(renamed.owners.isSuperset(of: [key.owner, change.owner]))
+        let types = try await engine.types()
+        let layout = try XCTUnwrap(types.first { $0.name == change.owner })
+        XCTAssertEqual(layout.members.last?.key.name, key.name)
+        XCTAssertEqual(layout.members.last?.offset, 8)
+        let argument = try XCTUnwrap(initial.kunaTargets.first { $0.storage == .parameter(0) })
+        let typed = try await engine.setKunaType("Counts *", on: argument, at: address)
+        let updated = try XCTUnwrap(typed.code.memberReferences[key], typed.code.code)
+        XCTAssertEqual(updated.map(\.access), accesses.map(\.access))
+        XCTAssertEqual(updated.map(\.address), accesses.map(\.address))
+        let alias = try await engine.renameKunaVariable(at: address, from: typed.name, to: "stats")
+        XCTAssertTrue(alias.code.code.contains("stats->digitCount = stats->digitCount"), alias.code.code)
+        var db = try Database(binary: binary)
+        db.typeEdits = renamed.edits
+        db.setKunaEdits(alias.edits, at: address)
+        let file = binary.appendingPathExtension("adi")
+        try db.save(to: file)
+        let fresh = R2Engine()
+        defer { fresh.close() }
+        let reopened = try await fresh.open(binary, restoring: Database.read(file))
+        XCTAssertTrue(reopened.warnings.isEmpty, "\(reopened.warnings)")
+        for function in functions {
+            let code = try await fresh.decompile(at: function.address, using: .kuna)
+            XCTAssertTrue(code.unresolvedTypes.isEmpty)
+            XCTAssertNil(code.memberReferences[old])
+            let refs = try XCTUnwrap(code.memberReferences[key], code.code)
+            let lines = code.code.components(separatedBy: "\n")
+            XCTAssertFalse(refs.isEmpty)
+            for ref in refs { XCTAssertNotNil(ref.range(in: lines[ref.line])) }
+        }
+        let reset = try await fresh.renameMember(key, to: old.name, edits: renamed.edits)
+        XCTAssertNil(reset.edits.importedMemberEdits)
+        let reverted = try await fresh.decompile(at: address, using: .kuna)
+        XCTAssertTrue(reverted.code.contains("stats->digits = stats->digits"), reverted.code)
+    }
+
     @MainActor
     func testKunaEditsAndFieldReferencesInDesktop() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["ADI_KUNA"] != nil, "Set ADI_KUNA for the Kuna desktop test.")
@@ -263,6 +315,38 @@ final class LinuxEngineSmokeTests: XCTestCase {
         XCTAssertEqual(model.member, key)
         XCTAssertEqual(model.reference, write.reference)
         XCTAssertFalse(try XCTUnwrap(Database.read(document).kunaEdits?[function.address]).isEmpty)
+
+        // Selecting a field also carries its base for Y. N must leave that
+        // argument alone, including a later occurrence on the same line.
+        let last = try XCTUnwrap(model.code?.memberReferences[key]?.last)
+        model.select(PseudocodeSelection(variable: "stats", member: key, reference: last), at: last.address ?? function.address)
+        model.rename()
+        guard case .field(let picked) = model.edit else { return XCTFail("Missing Kuna member editor") }
+        XCTAssertEqual(picked, key)
+        let renamed = MemberKey(owner: key.owner, name: "numberOfDigits")
+        model.text = renamed.name
+        model.submit()
+        try await waitForDesktop(model)
+        XCTAssertEqual(model.member, renamed)
+        XCTAssertEqual(model.variable, "stats")
+        XCTAssertNil(model.code?.memberReferences[key])
+        XCTAssertEqual(model.reference, try XCTUnwrap(model.code?.memberReferences[renamed]?.last))
+        let definition = try XCTUnwrap(model.types.first { $0.kind == "Struct" && $0.name == key.owner })
+        XCTAssertTrue(definition.declaration.contains(renamed.name))
+        XCTAssertFalse(definition.declaration.contains(key.name))
+        model.xrefs()
+        await model.searchTask?.value
+        let refreshed = try XCTUnwrap(model.memberHits)
+        XCTAssertEqual(refreshed.count, hits.count)
+        XCTAssertTrue(refreshed.allSatisfy { $0.member == renamed && $0.context.contains(renamed.name) })
+        model.dismiss()
+
+        model.open(document)
+        try await waitForDesktop(model)
+        model.navigate(function.address, in: .pseudo)
+        try await waitForDesktop(model)
+        XCTAssertNil(model.code?.memberReferences[key])
+        XCTAssertNotNil(model.code?.memberReferences[renamed])
         model.select(PseudocodeSelection(variable: "stats"), at: function.address)
         model.setType()
         await model.searchTask?.value

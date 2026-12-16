@@ -102,7 +102,7 @@ final class DecompilerSelectionTests: XCTestCase {
     }
 
     @MainActor
-    func testKunaNamesBelongToAnnotatedVariablesAndNotFields() async throws {
+    func testKunaRenameDistinguishesVariablesFromTheirFields() async throws {
         let previous = DecompilerBackend.preferred
         let model = workspace(kuna: true)
         defer {
@@ -146,7 +146,13 @@ final class DecompilerSelectionTests: XCTestCase {
         XCTAssertEqual(model.member, MemberKey(owner: "Stats", name: "count"))
         XCTAssertEqual(model.variable, "a0")
         model.rename()
-        XCTAssertNil(model.edit)
+        guard case .field(let key) = model.edit else { return XCTFail("Missing field rename prompt") }
+        XCTAssertEqual(key, MemberKey(owner: "Stats", name: "count"))
+        XCTAssertEqual(model.text, "count")
+        model.dismiss()
+        model.code?.memberReferences = [:]
+        model.rename()
+        XCTAssertNil(model.edit, "A stale field must not rename the base variable or function")
         model.selectDecompiler(.r2ghidra)
         XCTAssertFalse(model.memberIndex === kunaIndex)
         XCTAssertNil(model.member)

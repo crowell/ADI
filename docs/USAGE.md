@@ -121,7 +121,9 @@ Click the field name and press **X** for references or **N** to rename the membe
 
 ### Rename a field or called function
 
-In `stats->digitCount`, click **digitCount** and press **N**. The dialog shows the owning type, for example `WordStats.digitCount`. Enter the new name and press **Return**. ADI updates the struct or union definition, each typed use across functions, and the **X** references. Fields with the same name on unrelated types stay unchanged. You can also select a member under **Local Types** and press **N**.
+In Kuna or r2ghidra, click `digitCount` in `stats->digitCount` and press **N**. Check the owning type in the dialog, for example `WordStats.digitCount`, then enter a new name and press **Return**. ADI updates the struct or union definition and all typed uses across functions in both decompilers. Press **X** on the renamed field to see its reads and writes. Fields with the same name on unrelated types stay unchanged.
+
+Clicking `stats` instead renames only the variable in the current function. You can also select a member under **Local Types** and press **N**. If a field still appears as a raw offset, use **Y** to assign the struct or pointer type first.
 
 ADI saves local declarations and imported field name changes in the analysis database. For an imported layout, ADI verifies the original field, position and type information before restoring a rename. The original executable and its debug files stay unchanged.
 

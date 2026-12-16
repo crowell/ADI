@@ -58,22 +58,30 @@ extension LinuxWorkspace {
 
     func rename() {
         guard !loading, !renderFailed else { return }
+        // A field can carry its base variable for Y. A stale field selection
+        // must never fall through to that variable or the enclosing function.
+        if let member {
+            if tab == .pseudo, decompiler == .kuna {
+                guard let refs = code?.memberReferences[member], !refs.isEmpty,
+                      reference.map({ refs.contains($0) }) ?? true else {
+                    error = "Select a struct member in the current pseudocode."
+                    return
+                }
+            }
+            prompt(.field(member), member.name)
+            return
+        }
         if tab == .pseudo, decompiler == .kuna {
-            // A field can carry its base variable for Y. N on the field must
-            // never rename that base or the enclosing function.
-            if member != nil {
-                error = "Select the base variable to rename it. Use Local Types to edit a struct field."
-            } else if let variable, code?.references[variable]?.isEmpty == false {
+            if let variable, code?.references[variable]?.isEmpty == false {
                 prompt(.variable(variable), variable)
             } else if selectedCall != nil, let target = targetFunction {
                 prompt(.name(target), target.displayName)
             } else {
-                error = "Select a Kuna local, argument or resolved function to rename."
+                error = "Select a Kuna local, argument, struct member or resolved function to rename."
             }
             return
         }
-        if let member { prompt(.field(member), member.name) }
-        else if let variable { prompt(.variable(variable), variable) }
+        if let variable { prompt(.variable(variable), variable) }
         else if let name = stackName { prompt(.stack(name), name) }
         else if let operand, let target = operand.target, selectedLine?.stringLiteral != nil || tab == .strings {
             prompt(.string(target), operand.text)
@@ -145,6 +153,9 @@ extension LinuxWorkspace {
             dismiss()
             jump(value)
             return
+        case .field(let key) where key.name == value:
+            dismiss()
+            return
         default: break
         }
         saving = true
@@ -164,6 +175,8 @@ extension LinuxWorkspace {
                         ?? refs.first { $0.address == address } ?? refs.first
                     code = update.code
                     select(PseudocodeSelection(variable: selected?.name, reference: selected), at: address)
+                } else if case .field(let key) = edit, tab == .pseudo, member == key {
+                    refreshMember(key, as: value)
                 } else if case .prototype(let target) = edit, tab == .pseudo, decompiler == .kuna,
                           selectedCall?.address == target.address {
                     // Stay at the call site. Rebind the token when the new pseudocode arrives.
@@ -218,6 +231,11 @@ extension LinuxWorkspace {
         case .field(let key):
             let result = try await engine.renameMember(key, to: value, edits: database?.typeEdits ?? TypeEdits())
             database?.typeEdits = result.edits
+            // Visible Local Types panes reload during render. Refresh the cached
+            // declarations used by the type picker when the pane is hidden.
+            if !layout.visible.contains(.types) {
+                updateTypes((try? await engine.types()) ?? [])
+            }
         case .prototype(let target):
             let caller = decompiler == .kuna && tab == .pseudo && selectedCall?.access == .read
                 && selectedCall?.address == target.address ? start : nil
