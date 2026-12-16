@@ -60,6 +60,13 @@ jobs:
         run: |
           . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
           swift test --skip-build
+      - name: Check the local Windows preview directory
+        run: |
+          . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1
+          $stage = .\Windows\Container.ps1 -StageOnly
+          foreach ($file in 'ADI.exe', 'WordCount.exe', 'swiftCore.dll', 'Qt6Widgets.dll', 'platforms\qwindows.dll', 'r2\bin\radare2.exe', 'plugins\core_r2ghidra.dll') {
+            if (!(Test-Path -LiteralPath (Join-Path $stage $file) -PathType Leaf)) { throw "Missing $file" }
+          }
       - name: Save the tested Windows executables for local previews
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

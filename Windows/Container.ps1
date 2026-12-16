@@ -1,12 +1,13 @@
-# Stage only the runtime files. Build and run with a Windows Docker engine.
+# Stage a private runtime directory, or build and check a Windows container.
+param([switch]$StageOnly)
 $ErrorActionPreference = 'Stop'
 $build = (Resolve-Path "$PSScriptRoot\..\.build").Path
 $bin = (swift build --show-bin-path).Trim()
 $qt = Split-Path $env:QT_PLUGIN_PATH
-$context = Join-Path $build ([guid]::NewGuid().ToString())
+$context = Join-Path $build ("windows-preview-" + [guid]::NewGuid().ToString())
+$keep = $false
 try {
     New-Item -ItemType Directory "$context\platforms" | Out-Null
-    Copy-Item "$PSScriptRoot\Dockerfile" $context
     Copy-Item "$bin\ADI.exe", "$bin\WordCount.exe" $context
     $runtime = (where.exe swiftCore.dll | Select-Object -First 1)
     if (!$runtime) { throw 'Add the Swift runtime to PATH.' }
@@ -18,14 +19,21 @@ try {
     foreach ($name in 'Core', 'Gui', 'Widgets') {
         Copy-Item "$qt\bin\Qt6$name.dll" $context
     }
-    Copy-Item "$qt\plugins\platforms\qoffscreen.dll" "$context\platforms"
+    foreach ($platform in 'qwindows', 'qoffscreen') {
+        Copy-Item "$qt\plugins\platforms\$platform.dll" "$context\platforms"
+    }
     Copy-Item -Recurse "$build\windows-r2\radare2-6.2.6-w64" "$context\r2"
     $crt | Copy-Item -Destination "$context\r2\bin"
     Copy-Item -Recurse "$build\windows-r2\plugins" "$context\plugins"
+    if ($StageOnly) {
+        $keep = $true
+        return $context
+    }
+    Copy-Item "$PSScriptRoot\Dockerfile" $context
     docker build -t adi:windows-test $context
     if ($LASTEXITCODE) { throw 'Windows container build failed' }
 } finally {
-    if (Test-Path $context) { Remove-Item -LiteralPath $context -Recurse -Force }
+    if (!$keep -and (Test-Path $context)) { Remove-Item -LiteralPath $context -Recurse -Force }
 }
 $probe = docker run --rm --entrypoint 'C:\ADI\r2\bin\radare2.exe' adi:windows-test -NqS -e scr.color=0 -c 'pdg?' 'C:\ADI\WordCount.exe'
 if ($LASTEXITCODE -or !($probe -match 'Ghidra')) { throw 'Container could not load r2ghidra' }
