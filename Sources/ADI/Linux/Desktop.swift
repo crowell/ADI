@@ -8,7 +8,7 @@ struct LinuxADI: App {
     var body: some Scene {
         Window("ADI", id: "main") { Desktop(model: model, floating: nil) }
             .defaultSize(width: 1320, height: 818)
-        WindowGroup("ADI", id: "panel", for: Subview.self) { panel in
+        WindowGroup("ADI", id: "panel", for: DockPanel.self) { panel in
             if let view = panel.wrappedValue { Desktop(model: model, floating: view) }
         }
         .defaultLaunchBehavior(.suppressed)
@@ -29,10 +29,11 @@ enum Ink {
 
 struct Desktop: View {
     let model: LinuxWorkspace
-    let floating: Subview?
+    let floating: DockPanel?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
-    @State private var preview: TabDrop?
+    @State private var preview: DockPreview?
+    @State private var sizes = [DockSite: CGFloat]()
     @FocusState private var filterFocus: Bool
     @FocusState private var tableFocus: Subview?
     @FocusState private var consoleFocus: Bool
@@ -41,9 +42,8 @@ struct Desktop: View {
     var body: some View {
         VStack(spacing: 0) {
             if let floating {
-                header(floating)
-                pane(floating)
-                status
+                panelContent(floating, geometry: nil)
+                if floating.view != nil { status }
             } else {
                 mainWindow
             }
@@ -91,31 +91,24 @@ struct Desktop: View {
     }
 
     private var ownsSelection: Bool {
-        if let floating { return model.tab == floating }
-        return !model.layout.floating.contains(model.tab)
+        if let floating { return model.tab == floating.view }
+        return !model.layout.floating.contains(.view(model.tab))
     }
 
     private var mainWindow: some View {
         @Bindable var workspace = model
         return VStack(spacing: 0) {
-            Toolbar(model: model)
+            Toolbar(model: model, focusFunctions: { focus(.functions) }, toggleOutput: toggleOutput)
             if let info = model.info {
                 NavigationBand(model: model, info: info)
                 Divider()
                 HStack(spacing: 0) {
-                    sidebar(info)
-                    Divider()
-                    VStack(spacing: 0) {
-                        surface
-                        Divider()
-                        status
-                    }
+                    surface
                     if model.debugger.active {
                         Divider()
                         DebugInspector(model: model).frame(width: 295)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                if model.outputVisible { output }
             } else { start }
         }
         .fileImporter(isPresented: $workspace.choosing, allowedContentTypes: [.data]) { result in
@@ -134,7 +127,7 @@ struct Desktop: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func sidebar(_ info: BinaryInfo) -> some View {
+    private func sidebar(_ info: BinaryInfo, geometry: DockGeometry?) -> some View {
         @Bindable var workspace = model
         let needle = model.functionFilter
         let functions = needle.isEmpty ? info.functions : info.functions.filter {
@@ -142,13 +135,12 @@ struct Desktop: View {
         }
         let current = model.function?.address
         return VStack(spacing: 0) {
-            HStack {
-                Text("Functions").font(.system(size: 14, weight: .semibold))
-                Spacer()
-                Text("\(functions.count)").font(.caption)
-            }.padding(.horizontal, 10).frame(height: 32).background(Ink.bar)
+            header(.functions, geometry: geometry, count: functions.count)
             TextField("Filter by name or address", text: $workspace.functionFilter)
                 .focused($filterFocus).padding(6)
+                .onChange(of: model.focusRequest, initial: true) { _, request in
+                    if request == .functions { filterFocus = true; model.focusRequest = nil }
+                }
             Divider()
             ScrollViewReader { reader in
                 ScrollView(.vertical) {
@@ -162,11 +154,7 @@ struct Desktop: View {
                     if let next { reader.scrollTo(next) }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if model.layout.visible.contains(.disassembly) && model.useGraph && !model.blocks.isEmpty {
-                Divider()
-                Overview(model: model)
-            }
-        }.frame(width: 266).background(Color.white)
+        }.background(Color.white)
     }
 
     private func functionRow(_ function: FunctionInfo, active: Bool) -> some View {
@@ -187,63 +175,174 @@ struct Desktop: View {
 
     private var surface: some View {
         GeometryReader { proxy in
-            VStack(spacing: 0) {
-                LinuxTabStrip(items: model.layout.main, current: model.layout.primary, height: proxy.size.height,
-                              select: model.display, dropped: move, preview: { preview = $0 })
-                Divider()
-                SplitSurface(side: model.layout.side, split: model.layout.secondary != nil) {
-                    pane(model.layout.primary)
-                } secondary: {
-                    if let secondary = model.layout.secondary {
-                        VStack(spacing: 0) {
-                            header(secondary)
-                                .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("workspace"))
-                                    .onChanged { drag in
-                                        preview = TabDrop.target(at: drag.location, in: proxy.size, count: model.layout.main.count)
-                                    }
-                                    .onEnded { drag in
-                                        preview = nil
-                                        move(secondary, TabDrop.target(at: drag.location, in: proxy.size, count: model.layout.main.count))
-                                    })
-                            pane(secondary)
-                        }
+            let geometry = DockGeometry(size: proxy.size, layout: model.layout, sizes: sizes)
+            let receiver = FloatingDockDrop(floating: model.layout.floating, geometry: geometry,
+                                            count: model.layout.main.count, preview: $preview, move: move)
+            ZStack(alignment: .topLeading) {
+                ForEach(DockSite.allCases, id: \.self) { site in
+                    if let frame = geometry.frames[site] {
+                        stack(site, geometry: geometry)
+                            .frame(width: frame.width, height: frame.height).clipped()
+                            .offset(x: frame.minX, y: frame.minY)
+                    }
+                    if let frame = geometry.dividers[site] {
+                        DockDivider(site: site, geometry: geometry, sizes: $sizes)
+                            .frame(width: frame.width, height: frame.height)
+                            .offset(x: frame.minX, y: frame.minY)
                     }
                 }
-                .overlay { DockHint(drop: preview).allowsHitTesting(false) }
+                if let preview, case .site(let site) = preview.drop {
+                    hint(for: preview.panel, at: site, size: proxy.size)
+                }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .coordinateSpace(name: "workspace")
+            .onDrop(of: receiver.formats, delegate: receiver)
         }
     }
 
-    private func move(_ view: Subview, _ drop: TabDrop) {
-        // Opening a Qt window can synchronously lay out every host. Finish
+    private func hint(for panel: DockPanel, at site: DockSite, size: CGSize) -> some View {
+        var next = model.layout
+        next.place(panel, at: .site(site))
+        let geometry = DockGeometry(size: size, layout: next, sizes: sizes)
+        let fallback = CGRect(origin: .zero, size: size).insetBy(dx: size.width * 0.28, dy: size.height * 0.27)
+        return DockHint(site: site, rect: geometry.frames[site] ?? fallback)
+    }
+
+    @ViewBuilder private func stack(_ site: DockSite, geometry: DockGeometry) -> some View {
+        let panels = model.layout.panels(at: site)
+        if site == .center {
+            VStack(spacing: 0) {
+                LinuxTabStrip(items: model.layout.main, current: model.layout.primary, geometry: geometry,
+                              select: model.display, move: move, preview: $preview)
+                Divider()
+                pane(model.layout.primary)
+                Divider()
+                status
+            }
+        } else if let active = model.layout.active(at: site) {
+            VStack(spacing: 0) {
+                panelContent(active, geometry: geometry)
+                if panels.count > 1 {
+                    selectors(panels, active: active, geometry: geometry)
+                }
+            }
+            .background(Color.white)
+        }
+    }
+
+    @ViewBuilder private var overview: some View {
+        if model.layout.visible.contains(.disassembly) && model.useGraph && !model.blocks.isEmpty {
+            Divider()
+            Overview(model: model)
+        }
+    }
+
+    private func selectors(_ panels: [DockPanel], active: DockPanel, geometry: DockGeometry) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 0) {
+                ForEach(panels) { panel in
+                    DockHandle(panel: panel, geometry: geometry, count: model.layout.main.count,
+                               preview: $preview, move: move) {
+                        Button { model.reveal(panel) } label: {
+                            Text(panel.label).font(.system(size: 12)).lineLimit(1).fixedSize()
+                                .padding(.horizontal, 10).frame(height: 24)
+                                .foregroundStyle(panel == active ? Color.white : Ink.dark)
+                                .background(panel == active ? Ink.blue : Ink.bar)
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }.frame(height: 25).background(Ink.bar)
+    }
+
+    @ViewBuilder private func panelContent(_ panel: DockPanel, geometry: DockGeometry?) -> some View {
+        switch panel {
+        case .view(let view):
+            header(panel, geometry: geometry)
+            pane(view)
+        case .functions:
+            if let info = model.info {
+                GeometryReader { proxy in
+                    VStack(spacing: 0) {
+                        sidebar(info, geometry: geometry)
+                        if proxy.size.height >= 360 { overview }
+                    }
+                }
+            }
+        case .output:
+            header(panel, geometry: geometry)
+            output
+        case .overview, .debug: EmptyView()
+        }
+    }
+
+    private func move(_ panel: DockPanel, _ drop: TabDrop?) {
+        // A Qt window change can synchronously lay out every host. Finish
         // delivering the pointer event before removing its source pane.
         Task { @MainActor in
             guard model.active else { return }
-            model.place(view, at: drop)
-            if model.layout.floating.contains(view) { openWindow(id: "panel", value: view) }
-            else if floating != nil { dismissWindow() }
+            let wasFloating = model.layout.floating.contains(panel)
+            model.place(panel, at: drop)
+            if model.layout.floating.contains(panel) { openWindow(id: "panel", value: panel) }
+            else if wasFloating { dismissWindow(id: "panel", value: panel) }
         }
     }
 
-    private func header(_ view: Subview) -> some View {
-        HStack(spacing: 12) {
-            Text(view.rawValue).font(.system(size: 13, weight: .semibold))
-                .onTapGesture { model.activate(view) }
-            Spacer()
-            if floating == nil {
-                Button("Float") { move(view, .floating) }
+    private func focus(_ tool: DockPanel) {
+        model.reveal(tool)
+        model.focusRequest = tool
+        if model.layout.floating.contains(tool) { openWindow(id: "panel", value: tool) }
+        else if floating != nil { openWindow(id: "main") }
+    }
+
+    private func toggleOutput() {
+        let site = model.layout.site(of: .output)
+        if site == .floating {
+            dismissWindow(id: "panel", value: DockPanel.output)
+            model.hideOutput()
+        } else if model.layout.active(at: site) == .output {
+            model.hideOutput()
+        } else { focus(.output) }
+    }
+
+    private func header(_ panel: DockPanel, geometry: DockGeometry?, count: Int? = nil) -> some View {
+        HStack(spacing: 8) {
+            if let geometry {
+                DockHandle(panel: panel, geometry: geometry, count: model.layout.main.count,
+                           preview: $preview, move: move) { title(panel, count: count) }
             } else {
-                Button("Left") { move(view, .left) }
-                Button("Right") { move(view, .right) }
-                Button("Bottom") { move(view, .bottom) }
+                title(panel, count: count)
+                    .onDrag { NSItemProvider(item: panel.title as NSString, typeIdentifier: FloatingDockDrop.format(panel)) }
+                    .contextMenu { DockCommands(panel: panel, move: move) }
+                Button("Left") { move(panel, .site(.left)) }.buttonStyle(.plain)
+                Button("Right") { move(panel, .site(.right)) }.buttonStyle(.plain)
+                Button("Bottom") { move(panel, .site(.bottom)) }.buttonStyle(.plain)
             }
-            Button("Dock") {
-                model.place(view, at: nil)
-                if floating != nil { dismissWindow() }
+            if panel == .output {
+                Button("Clear") { model.logs = [] }.buttonStyle(.plain)
+            }
+            if floating == nil {
+                Button("Float") { move(panel, .site(.floating)) }.buttonStyle(.plain)
+                    .help("Detach " + panel.title)
+            }
+            if floating != nil || panel.home != model.layout.site(of: panel) {
+                Button("Dock") { move(panel, nil) }.buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 8).frame(height: 32).background(Ink.bar)
+    }
+
+    private func title(_ panel: DockPanel, count: Int?) -> some View {
+        HStack(spacing: 5) {
+            Text("⠿").foregroundStyle(Color.gray)
+            Text(panel.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            Spacer(minLength: 1)
+            if let count { Text("\(count)").font(.caption) }
+        }
+        .frame(maxWidth: .infinity, minHeight: 32)
+        .background(preview?.panel == panel ? Ink.cyan.opacity(0.22) : Ink.bar)
+        .onTapGesture { model.reveal(panel) }
     }
 
     private func pane(_ view: Subview) -> some View {
@@ -304,12 +403,6 @@ struct Desktop: View {
     private var output: some View {
         @Bindable var workspace = model
         return VStack(spacing: 0) {
-            Divider()
-            HStack {
-                Text("Output").font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Button("Clear") { model.logs = [] }.buttonStyle(.plain)
-            }.padding(.horizontal, 10).frame(height: 24).background(Ink.bar)
             GeometryReader { proxy in
                 ScrollViewReader { reader in
                     ScrollView([.horizontal, .vertical]) {
@@ -323,25 +416,26 @@ struct Desktop: View {
                         if let end = model.logs.indices.last { reader.scrollTo(end, anchor: .bottomLeading) }
                     }
                 }
-            }.frame(height: 66)
+            }
             HStack {
                 Text("r2").font(Ink.mono).foregroundStyle(Ink.blue)
                 TextField("Enter an r2 query, or ? for help", text: $workspace.command)
                     .focused($consoleFocus).onSubmit { model.query() }
+                    .onChange(of: model.focusRequest, initial: true) { _, request in
+                        if request == .output { consoleFocus = true; model.focusRequest = nil }
+                    }
             }.padding(.horizontal, 9).padding(.vertical, 4)
         }.background(Color.white)
     }
 
     private func handle(_ event: KeyPress) -> KeyPress.Result {
         guard model.active, !model.choosing, model.edit == nil, model.resultTitle.isEmpty else { return .ignored }
-        if let floating { model.activate(floating) }
-        else if !ownsSelection { model.activate(model.layout.primary) }
         let key = event.key
         if event.modifiers.contains(.control) {
             switch key {
             case "o": model.choosing = true
-            case "l": model.outputVisible = true; consoleFocus = true
-            case "f": filterFocus = true
+            case "l": focus(.output)
+            case "f": focus(.functions)
             case "s": model.saveAs()
             case "i": model.prompt(.declaration(nil))
             default: return .ignored
@@ -356,6 +450,8 @@ struct Desktop: View {
             codeFocus = model.tab
             return .handled
         }
+        if let view = floating?.view { model.activate(view) }
+        else if floating == nil && !ownsSelection { model.activate(model.layout.primary) }
         guard !model.loading, !model.renderFailed else { return .ignored }
         switch key {
         case .space: model.switchGraph()

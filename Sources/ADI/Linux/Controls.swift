@@ -3,6 +3,8 @@ import Foundation
 
 struct Toolbar: View {
     let model: LinuxWorkspace
+    let focusFunctions: () -> Void
+    let toggleOutput: () -> Void
     private var debug: DebugSession { model.debugger }
     private func action(_ label: String, _ hint: String, _ perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
@@ -42,7 +44,8 @@ struct Toolbar: View {
                 }
                 Spacer(minLength: 4)
                 Text(model.binary?.lastPathComponent ?? "").lineLimit(1)
-                action("Output", "Toggle output") { model.outputVisible.toggle() }
+                action("Functions", "Find function (Ctrl+F)", focusFunctions)
+                action("Output", "Toggle output (Ctrl+L to focus)", toggleOutput)
             } else { Spacer() }
         }
         .padding(.horizontal, 8).frame(height: 41).background(Ink.bar)

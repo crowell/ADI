@@ -2,81 +2,128 @@ import Foundation
 import SwiftUI
 
 enum TabDrop: Equatable {
-    case index(Int), left, right, bottom, floating
+    case index(Int)
+    case site(DockSite)
 
     static let rowHeight: CGFloat = 32
+}
 
-    /// The tab strip and the pane below share the same origin. Each tab
-    /// represents a final slot, so dragging right needs no index correction.
-    static func target(at point: CGPoint, in size: CGSize, count: Int) -> Self {
-        guard size.width > 0, size.height > 0, count > 0,
-              point.x >= 0, point.x <= size.width, point.y >= 0, point.y <= size.height else {
-            return .floating
+struct DockPreview: Equatable {
+    let panel: DockPanel
+    let drop: TabDrop
+}
+
+/// The window manager owns the frame. Dragging the inner title uses Qt's
+/// native cross-window transfer, with a private format per open pane. This
+/// lets the main window preview a drop before Qt delivers its payload.
+struct FloatingDockDrop: DropDelegate {
+    let floating: Set<DockPanel>
+    let geometry: DockGeometry
+    let count: Int
+    @Binding var preview: DockPreview?
+    let move: (DockPanel, TabDrop?) -> Void
+
+    private static let prefix = "application/x-adi-\(UUID().uuidString.lowercased())-"
+    static func format(_ panel: DockPanel) -> String {
+        prefix + panel.title.lowercased().replacingOccurrences(of: " ", with: "-")
+    }
+    var formats: [String] { floating.map(Self.format) }
+
+    private func target(_ info: DropInfo) -> DockPreview? {
+        guard let panel = floating.first(where: { info.hasItemsConforming(to: [Self.format($0)]) }) else { return nil }
+        let drop = geometry.destination(info.location, panel: panel, count: count)
+        return drop == .site(.floating) ? nil : DockPreview(panel: panel, drop: drop)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        preview = target(info)
+        return DropProposal(operation: preview == nil ? .forbidden : .move)
+    }
+
+    func dropExited(info: DropInfo) { preview = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        preview = nil
+        guard let target = target(info) else { return false }
+        move(target.panel, target.drop)
+        return true
+    }
+}
+
+/// Tabs, docked titles and stack selectors all drag in the same coordinate space.
+struct DockHandle<Content: View>: View {
+    let panel: DockPanel
+    let geometry: DockGeometry
+    let count: Int
+    @Binding var preview: DockPreview?
+    let move: (DockPanel, TabDrop?) -> Void
+    @ViewBuilder let content: () -> Content
+    @GestureState private var hover: TabDrop? = nil
+
+    var body: some View {
+        content()
+            .contentShape(Rectangle())
+            .highPriorityGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("workspace"))
+                .updating($hover) { value, state, _ in
+                    state = geometry.destination(value.location, panel: panel, count: count)
+                }
+                .onEnded { value in
+                    preview = nil
+                    move(panel, geometry.destination(value.location, panel: panel, count: count))
+                })
+            .onChange(of: hover) { _, drop in
+                if let drop { preview = DockPreview(panel: panel, drop: drop) }
+                else if preview?.panel == panel { preview = nil }
+            }
+            .contextMenu { DockCommands(panel: panel, move: move) }
+    }
+}
+
+struct DockCommands: View {
+    let panel: DockPanel
+    let move: (DockPanel, TabDrop?) -> Void
+
+    var body: some View {
+        ForEach(DockSite.allCases.filter { $0 != .center || panel.view != nil }, id: \.self) { site in
+            Button(site == .floating ? "Float in new window" : "Dock to " + site.rawValue) {
+                move(panel, .site(site))
+            }
         }
-        if point.y < rowHeight {
-            return .index(min(count - 1, Int(point.x / size.width * CGFloat(count))))
-        }
-        if point.y >= size.height - (size.height - rowHeight) * 0.25 { return .bottom }
-        if point.x <= size.width * 0.22 { return .left }
-        if point.x >= size.width * 0.78 { return .right }
-        return .floating
     }
 }
 
 struct LinuxTabStrip: View {
     let items: [Subview]
     let current: Subview
-    let height: CGFloat
+    let geometry: DockGeometry
     let select: (Subview) -> Void
-    let dropped: (Subview, TabDrop) -> Void
-    let preview: (TabDrop?) -> Void
-
-    private struct Drag {
-        let item: Subview
-        let target: TabDrop
-    }
-    @GestureState private var drag: Drag? = nil
+    let move: (DockPanel, TabDrop?) -> Void
+    @Binding var preview: DockPreview?
 
     var body: some View {
         GeometryReader { proxy in
-            let size = CGSize(width: proxy.size.width, height: height)
-            let width = size.width / CGFloat(max(1, items.count))
+            let width = proxy.size.width / CGFloat(max(1, items.count))
             HStack(spacing: 0) {
                 ForEach(items) { item in
-                    tab(item, width: width)
-                        .highPriorityGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("tabStrip"))
-                            .updating($drag) { value, state, _ in
-                                let target = TabDrop.target(at: value.location, in: size, count: items.count)
-                                state = Drag(item: item, target: target)
-                            }
-                            .onEnded { value in
-                                dropped(item, TabDrop.target(at: value.location, in: size, count: items.count))
-                            })
-                        .contextMenu {
-                            Button("Float in new window") { dropped(item, .floating) }
-                            Button("Move to left pane") { dropped(item, .left) }
-                            Button("Move to right pane") { dropped(item, .right) }
-                            Button("Move to bottom pane") { dropped(item, .bottom) }
-                        }
+                    DockHandle(panel: .view(item), geometry: geometry, count: items.count,
+                               preview: $preview, move: move) { tab(item, width: width) }
                 }
             }
-            .coordinateSpace(name: "tabStrip")
             .overlay(alignment: .leading) {
-                if let drag, case .index(let slot) = drag.target,
-                   let old = items.firstIndex(of: drag.item), old != slot {
-                    let edge = slot > old ? slot + 1 : slot
-                    let x = min(size.width - 3, max(0, CGFloat(edge) * width - 1.5))
+                if let preview, case .index(let slot) = preview.drop {
+                    let old = items.firstIndex { $0 == preview.panel.view }
+                    let edge = slot > (old ?? items.count) ? slot + 1 : slot
+                    let x = min(proxy.size.width - 3, max(0, CGFloat(edge) * width - 1.5))
                     Ink.cyan.frame(width: 3, height: TabDrop.rowHeight).offset(x: x).allowsHitTesting(false)
                 }
             }
         }
         .frame(height: TabDrop.rowHeight)
-        .onChange(of: drag?.target) { _, target in preview(target) }
     }
 
     private func tab(_ item: Subview, width: CGFloat) -> some View {
         let active = item == current
-        let moving = drag?.item == item
+        let moving = preview?.panel == .view(item)
         return Button { select(item) } label: {
             Text(item.rawValue).font(.system(size: 12, weight: active ? .semibold : .regular))
                 .lineLimit(1).frame(width: width, height: TabDrop.rowHeight)

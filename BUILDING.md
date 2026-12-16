@@ -1,6 +1,6 @@
 # Building ADI
 
-Choose [macOS with Xcode](#build-the-mac-app) or [Linux with Docker](#linux-with-docker).
+Choose [macOS with Xcode](#build-the-mac-app) or [Linux with Swift and Qt 6](#build-the-linux-app).
 
 ## Build the Mac app
 
@@ -14,7 +14,7 @@ make app
 
 The result is a locally signed `dist/ADI.app` with the icon and a WordCount sample. The default build needs only Xcode and its command-line tools. It does not link against radare2 or require any other source checkouts.
 
-## Run it
+### Run it
 
 Install [radare2](https://github.com/radareorg/radare2#installation) for analysis. Install [r2ghidra](https://github.com/radareorg/r2ghidra#installing) for pseudocode and register typing. With Homebrew, run
 
@@ -35,7 +35,7 @@ ADI runs `r2` as a subprocess. It checks `ADI_R2`, then absolute directories in 
 ADI_R2="$(command -v r2)" dist/ADI.app/Contents/MacOS/ADI
 ```
 
-## Develop and test
+### Develop and test
 
 Open `Package.swift` in Xcode or use Swift Package Manager. The integration tests compile temporary Mach-O files from [Examples](Examples) and use your installed radare2 and r2ghidra. Some tests require Apple silicon.
 
@@ -47,7 +47,7 @@ ADI_TEST_DEBUGGER=1 make test
 
 The last command also launches the test fixture under LLDB. For a quick Swift-only build without the icon and sample, run `swift build`.
 
-## Optional native plugin
+### Optional native plugin
 
 The standard build uses your installed r2ghidra. It can update function arguments and save temporary type overrides. For a second decompilation pass that propagates register-only temporary types, build ADI’s [optional plugin](Native/README.md). This requires Python 3 and a compatible, already built r2ghidra source tree with its object files intact.
 
@@ -58,53 +58,85 @@ make test NATIVE_TYPES=1
 
 The build looks for the source under `$(r2pm -H R2PM_GITDIR)/r2ghidra/src`. Set `R2GHIDRA_SRC` to the checkout’s `src` directory to override it. This bundle still needs compatible radare2 libraries and SLEIGH processor files. See [RELEASING.md](RELEASING.md) for distribution notes.
 
-## Linux with Docker
+## Build the Linux app
 
-Use Docker with Compose and BuildKit. From this branch, run
+ADI opens a native Qt 6 window on your Linux desktop. Swift Package Manager fetches the pinned [QtSwiftUI](https://github.com/crowell/QtSwiftUI) dependency automatically.
 
-```sh
-docker compose up --build
-```
+### Install dependencies on Ubuntu 24.04
 
-Open the [local desktop](http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale) and enter the session password printed in the terminal. A fresh password is generated on each start. To find it again, run `docker compose logs adi | grep 'session password' | tail -1`. Keep the port on loopback. The browser connection uses unencrypted noVNC.
-
-The desktop runs inside Linux as an unprivileged user. [QtSwiftUI](https://github.com/crowell/QtSwiftUI) renders ADI with Qt 6. The image includes Swift 6.2, LLDB, radare2 and r2ghidra 6.2.6, and a native ELF build of [WordCount](Examples/WordCount.c). The Dockerfile selects the backend for ARM64 or x86-64 and checks the downloads against SHA-256 digests.
-
-![WordCount graph and pseudocode docked side by side on Linux](docs/linux.png)
-
-Drag a tab along the strip to reorder it. Drop it at the left, right or bottom edge of the analysis area to split the view, then drag the divider to resize. Dropping in the middle opens a separate Qt window. You can also right-click a tab for placement options. Click **Dock** or close a floating window to return it to its tab slot.
-
-Press **Space** to switch between graph and text, or **F5** for pseudocode. Click an operand and press **X** for references, **N** to rename or **Y** to set its type. If your browser captures a shortcut, use the toolbar or the **Pseudocode-A** tab. **F9** asks for confirmation before launching an executable under LLDB. Only debug programs you trust.
-
-### Open your own file
-
-Stop the sample with **Ctrl+C** first. Mount a readable file at a stable path inside the container, for example
+Install [Swift 6.2 for Linux](https://www.swift.org/install/linux/). With [Swiftly](https://docs.swift.org/latest/documentation/swiftlydocs/use-toolchains/), run `swiftly install 6.2.4` and `swiftly use 6.2.4` to select the tested toolchain. Then install the development packages and [Wayland plugin](https://packages.ubuntu.com/en/noble/libs/qt6-wayland).
 
 ```sh
-docker compose run --rm --service-ports -v "$PWD/example:/inputs/example:ro" adi /inputs/example
+sudo apt update
+sudo apt install build-essential git curl unzip pkg-config \
+    qt6-base-dev qt6-wayland libx11-dev libssl-dev fonts-dejavu-core
+swift --version
+pkg-config --modversion Qt6Widgets libcrypto
 ```
 
-ADI keeps autosaves in `/home/adi/.local/share/ADI/Databases`. Compose persists the home directory in the `adi-home` volume. **Save** writes a separate `.adi` document. When reopening a document, mount its original binary at the same path. Run `docker compose down` to remove the container and keep the volume.
-
-### Run the Linux tests
+ADI runs `r2` for analysis and uses its r2ghidra plugin for pseudocode. If both already work, skip to [Build and launch](#build-and-launch). If you have [radare2 6.2.6](https://github.com/radareorg/radare2/releases/tag/6.2.6), install its matching plugin from the same user account that will run ADI.
 
 ```sh
-docker build --target test -t adi:test .
-docker run --rm --network none -e ADI_TEST_DEBUGGER=1 adi:test
+r2pm -U
+r2pm -bi r2ghidra
 ```
 
-This runs Swift tests, a local LLDB session on WordCount and Qt keyboard and docking tests under Xvfb. Omit `-e ADI_TEST_DEBUGGER=1` to skip launching the debugger.
+<details>
+<summary>Install radare2 and r2ghidra on x86-64 or ARM64</summary>
 
-### Native Linux development
-
-For a local Qt window on Ubuntu 24.04, install the Swift 6.2 toolchain, Git, `qt6-base-dev`, `pkg-config`, `libx11-dev`, `libssl-dev` and `fonts-dejavu-core`. Install matching versions of radare2 and r2ghidra, with `r2` and `lldb-dap` on `PATH`. From a graphical session, run
+Run these commands as your regular user. They verify the [radare2 6.2.6](https://github.com/radareorg/radare2/releases/tag/6.2.6) and [r2ghidra 6.2.6](https://github.com/radareorg/r2ghidra/releases/tag/6.2.6) downloads, install the radare2 package system-wide and extract the plugin into your user directory.
 
 ```sh
-mkdir -p .build/Examples
-clang -g -O0 Examples/WordCount.c -o .build/Examples/WordCount
-swift run ADI --sample
+(
+set -e
+arch=$(dpkg --print-architecture)
+case "$arch" in
+  amd64)
+    cpu=x86
+    r2_hash=0dddf90e217e38a6a658881b9ec7e217198487c75b7f82a332b3cbd30834636f
+    plugin_hash=eba7384221594308a434eedda958e16f07c95fdf3938474e16b3978c0d3d053b
+    ;;
+  arm64)
+    cpu=arm
+    r2_hash=527a8c8a970d5d5013d46ba20d50ef884e33650285c9b3ced64f225b87b7573d
+    plugin_hash=91053ea6d56900ee422d0854907d430fa689fed8059d880073ba9569d04d747d
+    ;;
+  *) echo "No prebuilt package listed for $arch" >&2; exit 1 ;;
+esac
+deb="radare2_6.2.6_${arch}.deb"
+zip="r2ghidra-6.2.6-linux-$cpu-64.zip"
+curl -fLO "https://github.com/radareorg/radare2/releases/download/6.2.6/$deb"
+curl -fLO "https://github.com/radareorg/r2ghidra/releases/download/6.2.6/$zip"
+printf '%s  %s\n' "$r2_hash" "$deb" "$plugin_hash" "$zip" | sha256sum -c -
+sudo apt install "./$deb"
+plugins=$(r2 -H R2_USER_PLUGINS)
+mkdir -p "$plugins"
+unzip -q "$zip" 'plugins/*' -d "$(dirname "$plugins")"
+)
 ```
 
-SwiftPM fetches the pinned QtSwiftUI revision on Linux only. Docker also pins transitive Swift packages in [Docker/Package.resolved](Docker/Package.resolved).
+</details>
 
-Linux supports one split alongside the main tab strip and multiple floating analysis windows. The Functions and Output panes stay in the main window. Edit local types as C declarations. The graphical struct builder and optional second decompilation pass for register-only temporaries are currently macOS features. LLDB on Linux expects a compatible local ELF executable.
+### Build and launch
+
+Run these commands in a terminal on your Linux desktop. The final two commands compile [WordCount](Examples/WordCount.c) beside ADI and open it for analysis.
+
+```sh
+git clone https://github.com/crowell/ADI.git
+cd ADI
+swift build -c release --product ADI
+clang -g -O0 Examples/WordCount.c -o .build/release/WordCount
+.build/release/ADI --sample
+```
+
+Use **Open** to select another binary or an `.adi` database. You can also supply a path directly with `.build/release/ADI /bin/ls`. ADI saves edits under `$XDG_DATA_HOME/ADI/Databases`, which defaults to `~/.local/share/ADI/Databases`. Keep the original binary at the same path when reopening a database.
+
+![WordCount on Linux with a control-flow graph, pseudocode and hex bytes showing the same instruction](docs/linux.png)
+
+Press **Space** to switch between graph and text, or **F5** for pseudocode. To recreate this layout, drag **Pseudocode-A** to the upper right and **Hex View-1** to the lower right. Drag the dividers to resize them. You can also [move or detach Functions and Output](docs/USAGE.md#linux).
+
+### Verify the setup
+
+- If ADI cannot find radare2, set `ADI_R2` to the absolute path of the `r2` executable. For missing pseudocode, check `r2 -Nq -c 'pdg?' /bin/true` and reinstall r2ghidra with the `r2pm` from the same radare2 installation.
+- For debugging, check `command -v lldb-dap` in the shell that launches ADI. **F9** asks before starting a local ELF executable under LLDB. Only run programs you trust.
+- Run `swift test` for the Linux suite. Use `ADI_TEST_DEBUGGER=1 swift test` to include the LLDB test on a locally compiled sample.

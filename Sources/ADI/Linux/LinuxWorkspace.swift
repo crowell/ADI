@@ -41,7 +41,7 @@ final class LinuxWorkspace {
     var renderFailed: Bool { failedViews[tab] != nil }
     var error = ""
     var choosing = false
-    var outputVisible = true
+    var focusRequest: DockPanel?
     var edit: Edit?
     var text = ""
     var editError = ""
@@ -162,18 +162,39 @@ final class LinuxWorkspace {
     }
 
     func activate(_ view: Subview) {
-        layout.activate(view)
+        layout.activate(.view(view))
         if tab != view {
             tab = view
             select(address)
         }
     }
 
-    func place(_ view: Subview, at drop: TabDrop?) {
-        if let drop { layout.place(view, at: drop) }
-        else { layout.dock(view) }
-        activate(view)
-        render()
+    func place(_ panel: DockPanel, at drop: TabDrop?) {
+        let before = layout.visible
+        if let drop { layout.place(panel, at: drop) }
+        else { layout.dock(panel) }
+        reconcile(before, selecting: panel.view)
+    }
+
+    func reveal(_ panel: DockPanel) {
+        let before = layout.visible
+        layout.activate(panel)
+        reconcile(before, selecting: panel.view)
+    }
+
+    func hideOutput() {
+        let before = layout.visible
+        layout.outputVisible = false
+        reconcile(before)
+    }
+
+    // A tool may share a stack with an analysis view. Never send keyboard
+    // actions to a document that just became hidden behind that tool.
+    private func reconcile(_ before: Set<Subview>, selecting view: Subview? = nil) {
+        let visible = layout.visible
+        if let view { activate(view) }
+        else if !visible.contains(tab) { activate(layout.primary) }
+        if before != visible { render() }
     }
 
     func select(_ value: UInt64, _ token: AssemblyToken? = nil, in source: Subview? = nil) {

@@ -1,64 +1,89 @@
-/// The full tab order includes slots reserved for detached views, so closing
-/// floating windows in any order returns each tab to its original position.
+/// DockLayout owns panel placement and selection, as on macOS. Keep a full
+/// strip order, including reserved slots for split and detached documents.
 struct TabLayout: Equatable {
+    private var layout = DockLayout()
     private var order = Subview.allCases
-    private var previous: Subview?
-    private(set) var primary = Subview.disassembly
-    private(set) var secondary: Subview?
-    private(set) var side: TabDrop = .right
-    private(set) var floating = Set<Subview>()
+    private var previous = [DockSite: DockPanel]()
+    private var outputHidden = false
 
-    var main: [Subview] { order.filter { $0 != secondary && !floating.contains($0) } }
+    var outputVisible: Bool {
+        get { !outputHidden }
+        set {
+            if newValue {
+                activate(.output)
+            } else {
+                // A hidden window should reappear in its former dock.
+                if site(of: .output) == .floating { dock(.output) }
+                outputHidden = true
+            }
+        }
+    }
 
+    private var panels: [DockPanel] {
+        let tools: [DockPanel] = outputVisible ? [.functions, .output] : [.functions]
+        return tools + order.map(DockPanel.view)
+    }
+
+    var main: [Subview] { panels(at: .center).compactMap(\.view) }
+    var primary: Subview { active(at: .center)?.view ?? .disassembly }
+    var floating: Set<DockPanel> { Set(panels(at: .floating)) }
+
+    /// Each dock displays its selected panel. Floating windows are independent.
     var visible: Set<Subview> {
-        var result = floating
-        result.insert(primary)
-        if let secondary { result.insert(secondary) }
+        let all = panels
+        var result = Set(all.filter { site(of: $0) == .floating }.compactMap(\.view))
+        for site in DockSite.allCases where site != .floating {
+            if let view = layout.active(at: site, among: all)?.view { result.insert(view) }
+        }
         return result
     }
 
-    mutating func activate(_ view: Subview) {
-        if primary != view, main.contains(view) {
-            previous = primary
-            primary = view
-        }
+    func panels(at site: DockSite) -> [DockPanel] {
+        panels.filter { layout.site(of: $0) == site }
     }
 
-    mutating func dock(_ view: Subview) {
-        if secondary == view { secondary = nil }
-        floating.remove(view)
-        activate(view)
+    func active(at site: DockSite) -> DockPanel? {
+        site == .floating ? nil : layout.active(at: site, among: panels)
     }
 
-    mutating func place(_ view: Subview, at drop: TabDrop) {
-        let tabs = main
+    func site(of panel: DockPanel) -> DockSite { layout.site(of: panel) }
+
+    mutating func activate(_ panel: DockPanel) {
+        select(panel, at: site(of: panel))
+    }
+
+    mutating func dock(_ panel: DockPanel) {
+        let target = site(of: panel) == .floating ? layout.returnSite(for: panel) : panel.home
+        place(panel, at: .site(target))
+    }
+
+    mutating func place(_ panel: DockPanel, at drop: TabDrop) {
         switch drop {
+        case .site(let site):
+            guard site != .center || panel.view != nil else { return }
+            guard site == .center || self.site(of: panel) != .center || main.count > 1 else { return }
+            select(panel, at: site)
         case .index(let index):
-            dock(view)
-            let slots = order.indices.filter { order[$0] != secondary && !floating.contains(order[$0]) }
+            guard let view = panel.view else { return }
+            select(panel, at: .center)
+            let slots = order.indices.filter { site(of: .view(order[$0])) == .center }
             var reordered = main.filter { $0 != view }
             reordered.insert(view, at: min(max(0, index), reordered.count))
             for (slot, tab) in zip(slots, reordered) { order[slot] = tab }
-        case .floating:
-            guard tabs != [view] else { return }
-            if secondary == view { secondary = nil }
-            floating.insert(view)
-        case .left, .right, .bottom:
-            // If a split already exists, moving the last main tab there
-            // swaps the two panes. Otherwise the main pane must stay put.
-            guard tabs != [view] || secondary != nil else { return }
-            floating.remove(view)
-            secondary = view
-            side = drop
         }
+    }
 
-        if let index = tabs.firstIndex(of: primary), !main.contains(primary) {
-            let remaining = main
-            // Dragging the active tab away should reveal the previous tab,
-            // especially when splitting pseudocode off from its graph.
-            if let previous, remaining.contains(previous) { primary = previous }
-            else { primary = remaining[min(index, remaining.count - 1)] }
-            previous = nil
+    private mutating func select(_ panel: DockPanel, at target: DockSite) {
+        let origin = site(of: panel)
+        let leaving = origin != target && active(at: origin) == panel
+        if let current = active(at: target), current != panel { previous[target] = current }
+        if panel == .output { outputHidden = false }
+        layout.place(panel, at: target)
+
+        // Dragging the active tab away should reveal the previous selection
+        // in that stack, especially when splitting pseudocode off its graph.
+        if leaving, let prior = previous.removeValue(forKey: origin), panels(at: origin).contains(prior) {
+            layout.choose(prior)
         }
     }
 }

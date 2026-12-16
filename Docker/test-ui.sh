@@ -78,11 +78,15 @@ wait_for_request "agfj @"
 wait_for_request "pdgj @"
 
 # Drag the split header to the center to detach it, then click Dock.
-xdotool mousemove 910 135 mousedown 1 sleep 0.1 mousemove 830 210 sleep 0.1 \
+xdotool mousemove 955 102 mousedown 1 sleep 0.1 mousemove 830 210 sleep 0.1 \
         mousemove 765 315 sleep 0.2 mouseup 1
 window_count() {
     for i in $(seq 1 50); do
-        if [ "$(xdotool search --onlyvisible --name '^ADI$' | wc -l)" -eq "$1" ]; then return; fi
+        if [ "$(xdotool search --onlyvisible --name '^ADI$' | wc -l)" -eq "$1" ]; then
+            # Mapping/unmapping precedes Qt's layout of the new controls.
+            sleep 0.4
+            return
+        fi
         sleep 0.1
     done
     echo "Expected $1 ADI windows" >&2
@@ -90,7 +94,57 @@ window_count() {
 }
 window_count 2
 panel=$(xdotool search --onlyvisible --name '^ADI$' | grep -vx "$window")
-xdotool mousemove --window "$panel" 761 16 click 1
+xdotool mousemove --window "$panel" 785 16 click 1
 window_count 1
 kill -0 "$app"
 echo "ADI UI passed: split, float, redock"
+
+# The returned pseudocode pane and the new lower-right hex pane must
+# both follow the graph when a new function is chosen.
+: >"$home/requests"
+xdotool mousemove 388 102 mousedown 1 sleep 0.1 mousemove 815 262 sleep 0.1 \
+        mousemove 1210 540 sleep 0.2 mouseup 1
+wait_for_request "pxj "
+: >"$home/requests"
+xdotool mousemove 65 512 click 1
+wait_for_request "pdgj @"
+wait_for_request "agfj @"
+wait_for_request "pxj "
+
+# Detach both tools simultaneously. Their controls still belong to this
+# workspace and should accept text, including ADI shortcut characters.
+xdotool mousemove 52 100 mousedown 1 sleep 0.1 mousemove 350 180 sleep 0.1 \
+        mousemove 680 315 sleep 0.2 mouseup 1
+window_count 2
+functions=$(xdotool search --onlyvisible --name '^ADI$' | grep -vx "$window")
+xdotool windowfocus "$functions" mousemove --window "$functions" 123 50 click 1 type xnygfilter
+xdotool key ctrl+a ctrl+c
+if [ "$(timeout 3 xclip -selection clipboard -o)" != xnygfilter ]; then
+    echo "The floating Functions filter did not keep the shortcut keys" >&2
+    exit 1
+fi
+xdotool key BackSpace
+xdotool mousemove 48 699 mousedown 1 sleep 0.1 mousemove 300 558 sleep 0.1 \
+        mousemove 650 366 sleep 0.2 mouseup 1
+window_count 3
+console=$(xdotool search --onlyvisible --name '^ADI$' | grep -vx "$window" | grep -vx "$functions")
+xdotool windowfocus "$console" mousemove --window "$console" 200 552 click 1 type 'px 24'
+xdotool key Return
+wait_for_request "px 24 @"
+xdotool mousemove --window "$console" 785 16 click 1
+window_count 2
+# Drag the floating Functions header back into the left dock across native
+# windows. Position the window so that the destination remains exposed.
+xdotool windowmove "$functions" 325 120 sleep 0.2
+xdotool mousemove --window "$functions" 58 16 mousedown 1 sleep 0.1 \
+        mousemove 312 156 sleep 0.15 mousemove 155 210 sleep 0.2 mouseup 1
+window_count 1
+xdotool windowfocus --sync "$window" mousemove 60 137 click 1 key ctrl+a
+xdotool type --delay 40 count_char
+xdotool key ctrl+a ctrl+c sleep 0.1
+if [ "$(timeout 3 xclip -selection clipboard -o)" != count_char ]; then
+    echo "The Functions filter did not accept input after redocking" >&2
+    exit 1
+fi
+kill -0 "$app"
+echo "ADI UI passed: independent splits, detached Functions and Output, console input and docking"

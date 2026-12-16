@@ -6,6 +6,16 @@ Open **ADI → About ADI** to check the running version and build number.
 
 ## Arrange the desktop
 
+### Linux
+
+Follow the [native Linux build instructions](../BUILDING.md#build-the-linux-app) to open WordCount. Press **F5** for pseudocode, then drag its tab to the upper right. Drag **Hex View-1** to the lower right. Selecting a function now updates all three views.
+
+- Drag an analysis tab or the **Functions** or **Output** header. Drop on a highlighted upper or lower side, or along the bottom. Drag the dividers to resize the splits. Panes in the same group share a tab strip.
+- Click **Float** or drop a pane in the middle of the workspace to detach it. Move the window by its system title bar. Drag the inner header back onto a highlighted area to dock there, or click **Dock** to return to the previous group. Right-click a title for all docking destinations.
+- **Ctrl+F** focuses the function filter. **Ctrl+L** focuses the r2 console. The toolbar’s **Output** button hides or reveals the console.
+
+### macOS
+
 In **ADI View-A**, press **F5** on a function, then **⇧⌘D** to float **Pseudocode-A**. You can keep the graph in the main window and move the C listing to another display. Select a different function to follow it in both views. The hex view shares the same selection down to the individual byte.
 
 - Drag an editor tab or pane title to a highlighted edge. Each side has an upper and lower group. The bottom spans the window. Drop an editor over the top middle to put it back on the main tab bar. Drop in the middle or outside the workspace to float.

@@ -66,11 +66,28 @@ struct Pseudocode: View {
 struct HexView: View {
     let model: LinuxWorkspace
     var body: some View {
-        ScrollView([.horizontal, .vertical]) {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let columns = width >= 725 ? 16 : width >= 438 ? 8 : width >= 290 ? 4 : 2
+            // Rebuild cached lazy rows when resizing changes the byte grouping.
+            ScrollViewReader { reader in
+                bytes(columns: columns)
+                    .onChange(of: model.address, initial: true) { _, address in
+                        if address >= model.hexBase && address - model.hexBase < UInt64(model.bytes.count) {
+                            reader.scrollTo(Int(address - model.hexBase) / columns)
+                        }
+                    }
+            }.id(columns)
+        }
+    }
+
+    private func bytes(columns: Int) -> some View {
+        let address = model.address
+        return ScrollView([.horizontal, .vertical]) {
             LazyVStack(alignment: .leading, spacing: 1) {
-                ForEach(0..<((model.bytes.count + 15) / 16), id: \.self) { i in
-                    let start = i * 16
-                    let slice = model.bytes[start..<min(start + 16, model.bytes.count)]
+                ForEach(0..<((model.bytes.count + columns - 1) / columns), id: \.self) { i in
+                    let start = i * columns
+                    let slice = model.bytes[start..<min(start + columns, model.bytes.count)]
                     let base = model.hexBase + UInt64(start)
                     HStack(spacing: 8) {
                         Text(base.padded(model.info?.bits ?? 64)).foregroundStyle(Ink.blue)
@@ -80,13 +97,13 @@ struct HexView: View {
                                 model.select(site, in: .hex)
                             } label: {
                                 Text(String(format: "%02X", model.bytes[index]))
-                                    .foregroundStyle(site == model.address ? Color.white : Ink.dark)
-                                    .background(site == model.address ? Ink.blue : Color.clear)
+                                    .foregroundStyle(site == address ? Color.white : Ink.dark)
+                                    .background(site == address ? Ink.blue : Color.clear)
                             }.buttonStyle(.plain)
                         }
                         Text(String(slice.map { (32...126).contains($0) ? Character(UnicodeScalar($0)) : "." }))
                             .foregroundStyle(Color.gray)
-                    }.font(Ink.mono).frame(height: 19)
+                    }.font(Ink.mono).frame(height: 19).id(i)
                 }
             }.padding(12)
         }
@@ -100,24 +117,29 @@ struct TableView: View {
     let focus: FocusState<Subview?>.Binding
     @State private var type: TypeInfo?
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                TextField("Filter \(view.rawValue)", text: $filter).focused(focus, equals: view).frame(width: 280)
-                if view == .types {
-                    Button("Add type…") { model.activate(view); model.prompt(.declaration(nil)) }
-                    if let type, let local = model.database?.typeEdits?.declarations.first(where: {
-                        (try? LocalDeclaration($0).name) == type.name
-                    }) {
-                        Button("Edit…") { model.activate(view); model.prompt(.declaration(type.name), local) }
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    TextField("Filter \(view.rawValue)", text: $filter)
+                        .focused(focus, equals: view)
+                        .frame(width: min(280, max(60, width - (view == .types ? 104 : 12))))
+                    if view == .types {
+                        Button("Add…") { model.activate(view); model.prompt(.declaration(nil)) }.buttonStyle(.plain)
+                        if let type, let local = model.database?.typeEdits?.declarations.first(where: {
+                            (try? LocalDeclaration($0).name) == type.name
+                        }) {
+                            Button("Edit…") { model.activate(view); model.prompt(.declaration(type.name), local) }.buttonStyle(.plain)
+                        }
                     }
-                }
-                Spacer()
-            }.padding(6).background(Ink.bar)
-            if view == .types { typeRows } else { symbols }
+                    Spacer(minLength: 0)
+                }.padding(6).background(Ink.bar)
+                if view == .types { typeRows } else { symbols(width: width) }
+            }
         }
     }
 
-    private var symbols: some View {
+    private func symbols(width: CGFloat) -> some View {
         let needle = filter
         let all = model.tables[view] ?? []
         let rows = needle.isEmpty ? all : all.filter {
@@ -129,14 +151,14 @@ struct TableView: View {
                     let row = rows[i]
                     HStack(spacing: 8) {
                         Button(row.address.r2Address) { model.follow(row.address) }.buttonStyle(.plain)
-                            .foregroundStyle(Ink.blue).frame(width: 158, alignment: .leading)
+                            .lineLimit(1).foregroundStyle(Ink.blue).frame(width: min(158, width * 0.32), alignment: .leading)
                         Text(row.label ?? row.name).lineLimit(1)
-                        if row.label != nil { Text(row.name).lineLimit(1) }
+                        if row.label != nil && width > 360 { Text(row.name).lineLimit(1) }
                         Spacer()
-                        Text(row.detail).lineLimit(1).foregroundStyle(Color.gray)
-                        Button("X") { model.select(row.address, AssemblyToken(text: row.label ?? row.name, target: row.address), in: view); model.xrefs() }
+                        if width > 500 { Text(row.detail).lineLimit(1).foregroundStyle(Color.gray) }
+                        Button("X") { model.select(row.address, AssemblyToken(text: row.label ?? row.name, target: row.address), in: view); model.xrefs() }.buttonStyle(.plain)
                         if view == .strings, let label = row.label {
-                            Button("N") { model.activate(view); model.prompt(.string(row.address), label) }
+                            Button("N") { model.activate(view); model.prompt(.string(row.address), label) }.buttonStyle(.plain)
                         }
                     }.font(Ink.mono).padding(.horizontal, 8).frame(height: 27)
                         .background(i.isMultiple(of: 2) ? Color.white : Ink.light)
@@ -153,37 +175,53 @@ struct TableView: View {
         let needle = filter
         let list = needle.isEmpty ? model.types : model.types.filter { $0.name.localizedCaseInsensitiveContains(needle) }
         let current = list.first(where: { $0.id == type?.id }) ?? list.first
-        return HStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(list) { item in
-                        Button { type = item } label: {
-                            HStack {
-                                Text(item.name).lineLimit(1)
-                                Spacer()
-                                Text(item.kind)
-                            }.font(Ink.mono).padding(6)
-                                .foregroundStyle(current == item ? Color.white : Ink.dark)
-                                .background(current == item ? Ink.blue : Color.white)
-                        }.buttonStyle(.plain)
-                    }
+        return GeometryReader { proxy in
+            if proxy.size.width < 500 {
+                VStack(spacing: 0) {
+                    typeList(list, current: current).frame(height: proxy.size.height * 0.55)
+                    Divider()
+                    if let current { declaration(current) }
                 }
-            }.frame(width: 300)
-            Divider()
-            if let current {
-                ScrollView([.horizontal, .vertical]) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(current.declaration).font(Ink.mono).fixedSize()
-                        ForEach(current.members, id: \.key) { field in
-                            HStack {
-                                Text(field.label).font(Ink.mono)
-                                Button("X") { model.activate(view); model.member = field.key; model.xrefs() }
-                                Button("N") { model.activate(view); model.prompt(.field(field.key), field.key.name) }
-                            }
-                        }
-                    }.padding(12)
+            } else {
+                HStack(spacing: 0) {
+                    typeList(list, current: current).frame(width: min(300, proxy.size.width * 0.43))
+                    Divider()
+                    if let current { declaration(current) }
                 }
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func typeList(_ list: [TypeInfo], current: TypeInfo?) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(list) { item in
+                    Button { type = item } label: {
+                        HStack {
+                            Text(item.name).lineLimit(1)
+                            Spacer()
+                            Text(item.kind)
+                        }.font(Ink.mono).padding(6)
+                            .foregroundStyle(current == item ? Color.white : Ink.dark)
+                            .background(current == item ? Ink.blue : Color.white)
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func declaration(_ current: TypeInfo) -> some View {
+        ScrollView([.horizontal, .vertical]) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(current.declaration).font(Ink.mono).fixedSize()
+                ForEach(current.members, id: \.key) { field in
+                    HStack {
+                        Text(field.label).font(Ink.mono)
+                        Button("X") { model.activate(view); model.member = field.key; model.xrefs() }
+                        Button("N") { model.activate(view); model.prompt(.field(field.key), field.key.name) }
+                    }
+                }
+            }.padding(12)
+        }
     }
 }

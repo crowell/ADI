@@ -103,7 +103,7 @@ extension LinuxWorkspace {
         switch edit {
         case .debug:
             dismiss()
-            outputVisible = true
+            reveal(.output)
             debugger.launch(binary, info: info)
             return
         case .jump:

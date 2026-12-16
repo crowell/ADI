@@ -3,7 +3,7 @@
 
 Disassemble, decompile and debug binaries on macOS and Linux with radare2, r2ghidra and LLDB.
 
-[Build for macOS](BUILDING.md#build-the-mac-app) · [Run Linux in Docker](BUILDING.md#linux-with-docker) · [User guide](docs/USAGE.md)
+[Build for macOS](BUILDING.md#build-the-mac-app) · [Build for Linux](BUILDING.md#build-the-linux-app) · [User guide](docs/USAGE.md)
 
 ![Control-flow graph of WordCount’s main function in ADI](docs/graph.png)
 

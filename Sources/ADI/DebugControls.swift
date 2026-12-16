@@ -1,32 +1,5 @@
 import SwiftUI
 
-enum DebugPane: String, CaseIterable, Identifiable, Codable {
-    case registers = "General registers"
-    case locals = "Local variables"
-    case threads = "Threads"
-    case frames = "Stack trace"
-    case breakpoints = "Breakpoints"
-
-    var id: Self { self }
-    var icon: String {
-        switch self {
-        case .registers: "cpu"
-        case .locals: "curlybraces"
-        case .threads: "point.3.connected.trianglepath.dotted"
-        case .frames: "square.stack.3d.up"
-        case .breakpoints: "record.circle"
-        }
-    }
-    var shortName: String {
-        switch self {
-        case .registers: "Registers"
-        case .locals: "Locals"
-        case .frames: "Stack"
-        default: rawValue
-        }
-    }
-}
-
 @MainActor
 extension Workspace {
     var canDebug: Bool {
