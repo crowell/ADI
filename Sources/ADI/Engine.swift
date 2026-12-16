@@ -91,7 +91,7 @@ final class R2Engine: @unchecked Sendable {
         }
     }
 
-    func open(_ url: URL) async throws -> BinaryInfo {
+    func open(_ url: URL, project: NativeProject? = nil, forExport: Bool = false) async throws -> BinaryInfo {
         try await perform { [state] in
             guard url.isFileURL, try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                 throw EngineError("Choose a local binary file.")
@@ -99,18 +99,30 @@ final class R2Engine: @unchecked Sendable {
             try state.withLock { state in
                 guard case .idle = state else { throw CancellationError() }
             }
-            let session = try Session(url: url)
+            let session = try Session(url: url, projects: project != nil || forExport)
             try state.withLock { state in
                 guard case .idle = state else { throw CancellationError() }
                 state = .running(session)
             }
             do {
-                return try session.analyze()
+                return try session.analyze(project: project)
             } catch {
                 session.stop()
                 throw error
             }
         }
+    }
+
+    func projectEdits(in info: BinaryInfo) async throws -> Database {
+        try await withSession { try $0.projectEdits(in: info) }
+    }
+
+    func writeProject(_ edits: Database, to file: URL) async throws {
+        try await withSession { try $0.writeProject(edits, to: file) }
+    }
+
+    func supportsProjectWrites() async throws -> Bool {
+        try await withSession { $0.projectDirectory != nil }
     }
 
     func listing(at address: UInt64, combineAddresses: Bool = false) async throws -> [Instruction] {
@@ -885,7 +897,9 @@ private final class Session: @unchecked Sendable {
     private lazy var hasLocalTyping = (try? text("e~r2ghidra.r2ida").contains("r2ghidra.r2ida")) == true
     var editedComments = Set<UInt64>()
 
-    init(url: URL) throws {
+    let projectDirectory: URL?
+
+    init(url: URL, projects: Bool) throws {
         let environment = ProcessInfo.processInfo.environment
         binary = url.absoluteURL
         kuna = KunaJob.locate(in: environment)
@@ -898,12 +912,22 @@ private final class Session: @unchecked Sendable {
             process.environment = child
         }
         #endif
-        // Disable startup scripts, keep native plugins, and use read-only sandbox mode.
+        // Ordinary analysis uses -S, which prohibits even prj save. Only
+        // explicit project sessions need file output. Keep the binary read-only,
+        // disable startup scripts and sandbox the native project loader.
         // r2 6.2.6 treats "--" as opening a session without a file. Pass
         // the absolute filename as one argv element, never a shell command.
         let path = url.absoluteURL.path
         guard ExecutableSearch.isAbsolute(path) else { throw EngineError("Choose a local binary file.") }
-        process.arguments = ["-Nq0S", "-e", "scr.color=0", "-e", "bin.relocs.apply=true", path]
+        if projects {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            projectDirectory = folder
+            process.currentDirectoryURL = folder
+        } else { projectDirectory = nil }
+        process.arguments = [projects ? "-Nq0" : "-Nq0S", "-e", "scr.color=0", "-e", "bin.relocs.apply=true",
+                             "-e", "prj.sandbox=true", path]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -911,7 +935,10 @@ private final class Session: @unchecked Sendable {
         try process.run()
     }
 
-    deinit { stop() }
+    deinit {
+        stop()
+        if let projectDirectory { try? FileManager.default.removeItem(at: projectDirectory) }
+    }
 
     func stop() {
         if process.isRunning { process.terminate() }
@@ -1794,8 +1821,16 @@ private extension Session {
         }
     }
 
-    func analyze() throws -> BinaryInfo {
+    func analyze(project: NativeProject?) throws -> BinaryInfo {
         _ = try receive()
+        if let project, let projectDirectory {
+            let input = projectDirectory.appendingPathComponent("input.rprj")
+            try project.data.write(to: input)
+            defer { try? FileManager.default.removeItem(at: input) }
+            guard try text("prj load input.rprj && ?e loaded") == "loaded" else {
+                throw EngineError("Radare2 could not load the project. Check the file and radare2 version.")
+            }
+        }
         let info = try json("ij") as? Row
         guard let core = info?["core"] as? Row else {
             throw EngineError("Radare2 could not load the file.")
@@ -1814,7 +1849,7 @@ private extension Session {
         case let other: format = other
         }
 
-        try command("aaa")
+        if project == nil { try command("aaa") }
         sections = try rows("iSj").compactMap { row in
             guard let address = row.value("vaddr") else { return nil }
             return SectionInfo(address: address, name: row.text("name"),
@@ -1916,6 +1951,72 @@ private extension Session {
         return Array(instructions.filter {
             (section?.contains($0.address) ?? true) && seen.insert($0.address).inserted
         }.prefix(4_096))
+    }
+}
+
+private extension Session {
+    func breakpointAddresses() throws -> Set<UInt64> {
+        Set(try rows("dbj").compactMap(\.address))
+    }
+
+    func projectEdits(in info: BinaryInfo) throws -> Database {
+        var edits = try Database(binary: binary)
+        edits.breakpoints = try breakpointAddresses()
+        for row in try rows("CCj") {
+            if let address = row.address { edits.comments[address] = row.text("name") }
+        }
+        let value = try text("tk \(ProjectAnnotations.key)")
+        guard !value.isEmpty else { return edits }
+        guard let data = Data(base64Encoded: value),
+              let annotations = try? JSONDecoder().decode(ProjectAnnotations.self, from: data) else {
+            throw EngineError("Cannot read the ADI annotations in this project.")
+        }
+        edits.stringNames = annotations.stringNames
+        edits.variableNames = annotations.variableNames
+        edits.kunaEdits = annotations.kunaEdits
+        edits.stackNames = annotations.stackNames
+        edits.typeEdits = annotations.typeEdits
+        editedComments = annotations.commented
+        for function in info.functions where annotations.renamed.contains(function.address) {
+            edits.names[function.address] = function.name
+            recordFunctionName(function.name, at: function.address)
+        }
+        // r2 already restored the definitions. Rebuild the editor's index
+        // without redefining types or replaying old names over external edits.
+        if let types = edits.typeEdits {
+            localTypes = try types.declarations.map(LocalDeclaration.init)
+            for function in info.functions where types.signatures[function.address] != nil {
+                prototypes[function.address] = try? FunctionDeclaration(function.signature)
+            }
+        }
+        return edits
+    }
+
+    func writeProject(_ edits: Database, to file: URL) throws {
+        guard let projectDirectory else { throw EngineError("Open a project session to save an RPRJ file.") }
+        guard edits.matches(try Database(binary: binary)) else { throw DatabaseError.changed }
+        let existing = try breakpointAddresses()
+        let wanted = edits.breakpoints ?? []
+        for address in existing.subtracting(wanted) { try command("db- \(address)") }
+        for address in wanted.subtracting(existing) { try command("db \(address)") }
+        guard try breakpointAddresses() == wanted else { throw EngineError("Could not save project breakpoints.") }
+
+        let value = try JSONEncoder().encode(ProjectAnnotations(edits)).base64EncodedString()
+        try command("tk \(ProjectAnnotations.key)=\(value)")
+        guard try text("tk \(ProjectAnnotations.key)") == value else {
+            throw EngineError("Could not store the ADI annotations in this project.")
+        }
+
+        // prj save unlinks its destination first. Give it only a generated
+        // relative name, then atomically replace the user's file after validation.
+        let name = UUID().uuidString + ".rprj"
+        let output = projectDirectory.appendingPathComponent(name)
+        defer { try? FileManager.default.removeItem(at: output) }
+        guard try text("prj save \(name) && ?e saved") == "saved",
+              let snapshot = try? NativeProject(output), snapshot.binary == binary else {
+            throw EngineError("Radare2 could not save this project. Check that your build supports prj save.")
+        }
+        try snapshot.data.write(to: file, options: .atomic)
     }
 }
 
