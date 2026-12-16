@@ -208,7 +208,7 @@ To rename a string, click `aHelp` or its quoted literal in either disassembly vi
 
 **Options → Combine ARM64 ADRP + ADD into ADRL** controls folding of adjacent, same-register address loads. A separately targeted ADD stays visible. The combined row keeps both words, comments and breakpoint locations. LLDB still steps one machine instruction at a time. Turn folding off to edit each word separately.
 
-Open **View → Open Subviews** for Names, Strings, Segments and closed tabs. A double-click on a symbol or string follows it to disassembly or hex. The navigation band skips unmapped gaps. Clicking a function there jumps to its start. For data or an active hex view the band navigates to the byte.
+Open **View → Open Subviews** for Names, Strings, Segments and closed tabs. A double-click on a symbol or string follows it to disassembly or hex. The navigation band skips unmapped gaps. Click or drag to the address shown in the preview, including inside a function. Data opens in Hex View. If Hex View is active, it stays active for code too.
 
 The Output command line accepts a subset of read-only r2 queries. Type ? for the list. Queries run at the selected address. The commands pd and px accept a decimal count from 1 through 4096. The s command accepts a name or hex address. Up and Down recall commands.
 

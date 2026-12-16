@@ -215,11 +215,7 @@ struct NavigationBand: View {
     }
 
     private func jump(_ fraction: Double) {
-        guard let value = scale.address(fraction) else { return }
-        if let function = model.info?.function(at: value), model.tab != .hex {
-            model.navigate(to: function.address, in: model.tab == .pseudo ? .pseudo : .disassembly)
-        } else {
-            model.navigate(to: value, in: .hex)
-        }
+        guard let info = model.info, let target = scale.destination(fraction, in: info, from: model.tab) else { return }
+        model.navigate(to: target.address, in: target.tab)
     }
 }
