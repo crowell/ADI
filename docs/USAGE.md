@@ -1,8 +1,8 @@
 # Using ADI
 
-Choose **Sample** to inspect the bundled WordCount example. Use **New** or **⌘O** to open a binary, application bundle or saved database. You can also drag a file onto the window.
+On **Linux and Windows**, choose **Open WordCount** if you built the sample. Use **Ctrl+O** to open a binary or saved database and **Ctrl+S** to save a database under a new name. Windows builds of WordCount may show generated names such as `sub_140001070`. Start with `main`.
 
-Open **ADI → About ADI** to check the running version and build number.
+On **macOS**, choose **Sample** to inspect WordCount. Use **New** or **⌘O** to open a binary, application bundle or saved database. You can also drag a file onto the window. Open **ADI → About ADI** to check the version and build number.
 
 ## Arrange the desktop
 
@@ -13,6 +13,8 @@ Follow the [Linux](../BUILDING.md#build-the-linux-app) or [Windows](../BUILDING.
 - Drag an analysis tab or the **Functions** or **Output** header. Drop on a highlighted upper or lower side, or along the bottom. Drag the dividers to resize the splits. Panes in the same group share a tab strip.
 - Click **Float** or drop a pane in the middle of the workspace to detach it. Move the window by its system title bar. Drag the inner header back onto a highlighted area to dock there, or click **Dock** to return to the previous group. Right-click a title for all docking destinations.
 - **Ctrl+F** focuses the function filter. **Ctrl+L** focuses the r2 console. The toolbar’s **Output** button hides or reveals the console.
+
+Press **Esc** to return from the filter or console to the code. **Space** switches between graph and text. **Tab** switches between disassembly and pseudocode. Click an operand or name before pressing **X** for references, **N** to rename or **Y** to set its type. Use **Ctrl+I** to enter a C declaration.
 
 #### Remember a desktop
 
@@ -36,6 +38,8 @@ In **ADI View-A**, press **F5** on a function, then **⇧⌘D** to float **Pseud
 - Drag the dividers to resize groups. **Window → Save Desktop** saves the tabs, placements, pane sizes, debugger panes and display options for future sessions. **Restore Default Desktop** clears that saved layout. Floating window frames use macOS window autosave.
 
 ## Work with types
+
+The following walkthroughs use the macOS menus, shortcuts and ARM64 sample. For the Qt desktop, see [Linux and Windows](#linux-and-windows).
 
 Open **Local Types** with **⇧F1**. Press **⌃I** to add a type and **⌃E** to edit the selected local type or duplicate a supported library declaration. The **Struct** and **Enum** tabs let you add, reorder and remove members. Use **Create union** for overlapping fields or **Count** for fixed arrays. A structure with a specified byte size and no members becomes a byte array field. Switch to **Declaration** to inspect the generated C or paste a definition.
 

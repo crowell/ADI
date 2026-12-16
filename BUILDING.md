@@ -143,11 +143,15 @@ Press **Space** to switch between graph and text, or **F5** for pseudocode. To r
 
 ## Build the Windows app
 
-Use a 64-bit Windows desktop with [Swift 6.2.4](https://www.swift.org/install/windows/), Visual Studio 2022’s **Desktop development with C++** workload and Windows SDK, Git, and the **Qt 6.8.3 MSVC 2022 64-bit** kit. Only the Qt base package is required. SwiftPM downloads QtSwiftUI.
+ADI opens a native Qt window on Windows x64. Install Git, Visual Studio 2022 with **Desktop development with C++** and the Windows SDK, [Swift 6.2.4 for Windows](https://www.swift.org/install/windows/) and the **Qt 6.8.3 MSVC 2022 64-bit** kit. Only Qt Base is needed. SwiftPM fetches [QtSwiftUI](https://github.com/crowell/QtSwiftUI).
 
-Run PowerShell from the checkout. Replace the Qt path with the location of your MSVC kit.
+### Build and open WordCount
+
+Run these commands in PowerShell. Set the Qt path to the kit directory containing `lib\Qt6Widgets.lib`.
 
 ~~~powershell
+git clone https://github.com/crowell/ADI.git
+cd ADI
 swift package resolve
 . .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1 'C:\Qt\6.8.3\msvc2022_64'
 swift build --build-tests -j 4
@@ -156,8 +160,31 @@ clang -O0 Examples\WordCount.c -o .build\debug\WordCount.exe
 .\.build\debug\ADI.exe --sample
 ~~~
 
-The leading dots load settings into the current shell. [Backend.ps1](Windows/Backend.ps1) downloads matching Windows x64 builds of radare2 and r2ghidra 6.2.6, verifies both SHA-256 checksums and extracts them under `.build\windows-r2`. To use your own installation instead, put `radare2.exe` on PATH or set `ADI_R2` to its full path. Pseudocode requires a matching r2ghidra plugin.
+The leading dots load settings into the current shell. In a new PowerShell window, run both dot-sourced scripts again from the checkout before launching ADI. If you see a missing Qt DLL or platform plugin error, check that the selected kit has `bin\Qt6Widgets.dll` and `plugins\platforms\qwindows.dll`.
 
-Open a PE or an ADI database with **Open**. Press **F5** on a function to decompile it. Windows stores databases under `%LOCALAPPDATA%\ADI\Databases` and [remembers the desktop](docs/USAGE.md#remember-a-desktop) across restarts.
+[Backend.ps1](Windows/Backend.ps1) downloads Windows x64 builds of radare2 and r2ghidra 6.2.6, verifies their SHA-256 checksums and extracts them under `.build\windows-r2`. To use your own installation, skip that script and put `radare2.exe` on `PATH` or set `ADI_R2` to its full path. Pseudocode requires a matching r2ghidra plugin.
 
-Run `swift test --skip-build` in the same shell to verify the sample, saved edits and layout. For a headless check, use `.\Windows\Container.ps1` with Docker in Windows container mode. The script stages the test build with its runtime libraries and backend, builds the [Windows image](Windows/Dockerfile) and saves a screenshot to `.build\captures\desktop.png`. Use the native executable for interactive work.
+Select `main` and press **F5** for pseudocode. Drag a tab or the **Functions** or **Output** header to a highlighted edge to split the workspace. ADI [remembers the layout](docs/USAGE.md#remember-a-desktop) and stores databases under `%LOCALAPPDATA%\ADI\Databases`. If the disassembly columns look uneven, install a fixed-width font such as [Cascadia Mono](https://github.com/microsoft/cascadia-code/releases) and reopen ADI.
+
+![WordCount.exe open in ADI on Windows x64](docs/windows.png)
+
+### Check the Windows build
+
+Close ADI and run these commands in the same PowerShell session to test PE analysis, decompilation, database edits and desktop restoration.
+
+~~~powershell
+$env:ADI_SAMPLE = (Resolve-Path .build\debug\WordCount.exe).Path
+$env:ADI_REQUIRE_DECOMPILER = '1'
+swift test --skip-build
+~~~
+
+Debugging is experimental on Windows. ADI looks for `lldb-dap.exe` on `PATH`. Check with `Get-Command lldb-dap.exe`. The [Windows test workflow](.github/workflows/windows.yml) does not launch a debugger.
+
+### Optional containers
+
+Both options use the build and backend from the PowerShell steps above.
+
+- **Windows container** — With Docker in Windows container mode on a host compatible with Windows Server LTSC 2022, run `.\Windows\Container.ps1`. It builds the [test image](Windows/Dockerfile), checks r2ghidra and writes a headless capture to `.build\captures\desktop.png`.
+- **Browser preview** — Run `.\Windows\Container.ps1 -StageOnly` to prepare a private directory with the Windows executables, runtime libraries, Qt plugins and backend. Follow the [browser setup](Windows/Preview/README.md) to run it with Wine and noVNC in a Linux container.
+
+The `windows-x64-preview` CI artifact contains only `ADI.exe` and `WordCount.exe`. It requires the matching runtime and backend files above.
