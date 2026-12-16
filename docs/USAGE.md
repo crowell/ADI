@@ -6,9 +6,9 @@ Open **ADI → About ADI** to check the running version and build number.
 
 ## Arrange the desktop
 
-### Linux
+### Linux and Windows
 
-Follow the [native Linux build instructions](../BUILDING.md#build-the-linux-app) to open WordCount. Press **F5** for pseudocode, then drag its tab to the upper right. Drag **Hex View-1** to the lower right. Selecting a function now updates all three views.
+Follow the [Linux](../BUILDING.md#build-the-linux-app) or [Windows](../BUILDING.md#build-the-windows-app) build instructions to open WordCount. Press **F5** for pseudocode, then drag its tab to the upper right. Drag **Hex View-1** to the lower right. Selecting a function now updates all three views.
 
 - Drag an analysis tab or the **Functions** or **Output** header. Drop on a highlighted upper or lower side, or along the bottom. Drag the dividers to resize the splits. Panes in the same group share a tab strip.
 - Click **Float** or drop a pane in the middle of the workspace to detach it. Move the window by its system title bar. Drag the inner header back onto a highlighted area to dock there, or click **Dock** to return to the previous group. Right-click a title for all docking destinations.
@@ -24,7 +24,7 @@ Use the **Desktop** menu at the right end of the toolbar to keep a preferred arr
 - **Restore Saved Desktop** brings the saved layout back immediately, keeping your current address.
 - **Restore Default Desktop** clears the saved arrangement, docks all panes, resets the splits and resumes automatic saving.
 
-Desktop settings apply across binaries and live in `$XDG_CONFIG_HOME/ADI/desktop.json`, usually `~/.config/ADI/desktop.json`. On Wayland the compositor may choose window positions.
+Desktop settings apply across binaries. On Windows they live in `%LOCALAPPDATA%\ADI\desktop.json`. On Linux they live in `$XDG_CONFIG_HOME/ADI/desktop.json`, usually `~/.config/ADI/desktop.json`. On Wayland the compositor may choose window positions.
 
 ### macOS
 

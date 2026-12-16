@@ -1,6 +1,6 @@
 # Building ADI
 
-Choose [macOS with Xcode](#build-the-mac-app) or [Linux with Swift and Qt 6](#build-the-linux-app).
+Choose [macOS with Xcode](#build-the-mac-app), [Linux](#build-the-linux-app) or [Windows x64](#build-the-windows-app).
 
 ## Build the Mac app
 
@@ -133,10 +133,31 @@ Use **Open** to select another binary or an `.adi` database. You can also supply
 
 ![WordCount on Linux with a control-flow graph, pseudocode and hex bytes showing the same instruction](docs/linux.png)
 
-Press **Space** to switch between graph and text, or **F5** for pseudocode. To recreate this layout, drag **Pseudocode-A** to the upper right and **Hex View-1** to the lower right. Drag the dividers to resize them. You can also [move or detach Functions and Output](docs/USAGE.md#linux). ADI remembers the layout automatically. Use [Desktop → Save Desktop](docs/USAGE.md#remember-a-desktop) to keep a fixed startup layout.
+Press **Space** to switch between graph and text, or **F5** for pseudocode. To recreate this layout, drag **Pseudocode-A** to the upper right and **Hex View-1** to the lower right. Drag the dividers to resize them. You can also [move or detach Functions and Output](docs/USAGE.md#linux-and-windows). ADI remembers the layout automatically. Use [Desktop → Save Desktop](docs/USAGE.md#remember-a-desktop) to keep a fixed startup layout.
 
 ### Verify the setup
 
 - If ADI cannot find radare2, set `ADI_R2` to the absolute path of the `r2` executable. For missing pseudocode, check `r2 -Nq -c 'pdg?' /bin/true` and reinstall r2ghidra with the `r2pm` from the same radare2 installation.
 - For debugging, check `command -v lldb-dap` in the shell that launches ADI. **F9** asks before starting a local ELF executable under LLDB. Only run programs you trust.
 - Run `swift test` for the Linux suite. Use `ADI_TEST_DEBUGGER=1 swift test` to include the LLDB test on a locally compiled sample.
+
+## Build the Windows app
+
+Use a 64-bit Windows desktop with [Swift 6.2.4](https://www.swift.org/install/windows/), Visual Studio 2022’s **Desktop development with C++** workload and Windows SDK, Git, and the **Qt 6.8.3 MSVC 2022 64-bit** kit. Only the Qt base package is required. SwiftPM downloads QtSwiftUI.
+
+Run PowerShell from the checkout. Replace the Qt path with the location of your MSVC kit.
+
+~~~powershell
+swift package resolve
+. .\.build\checkouts\QtSwiftUI\Scripts\WindowsQt.ps1 'C:\Qt\6.8.3\msvc2022_64'
+swift build --build-tests -j 4
+clang -O0 Examples\WordCount.c -o .build\debug\WordCount.exe
+. .\Windows\Backend.ps1
+.\.build\debug\ADI.exe --sample
+~~~
+
+The leading dots load settings into the current shell. [Backend.ps1](Windows/Backend.ps1) downloads matching Windows x64 builds of radare2 and r2ghidra 6.2.6, verifies both SHA-256 checksums and extracts them under `.build\windows-r2`. To use your own installation instead, put `radare2.exe` on PATH or set `ADI_R2` to its full path. Pseudocode requires a matching r2ghidra plugin.
+
+Open a PE or an ADI database with **Open**. Press **F5** on a function to decompile it. Windows stores databases under `%LOCALAPPDATA%\ADI\Databases` and [remembers the desktop](docs/USAGE.md#remember-a-desktop) across restarts.
+
+Run `swift test --skip-build` in the same shell to verify the sample, saved edits and layout. For a headless check, use `.\Windows\Container.ps1` with Docker in Windows container mode. The script stages the test build with its runtime libraries and backend, builds the [Windows image](Windows/Dockerfile) and saves a screenshot to `.build\captures\desktop.png`. Use the native executable for interactive work.
