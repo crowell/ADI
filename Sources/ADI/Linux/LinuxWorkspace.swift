@@ -545,7 +545,7 @@ final class LinuxWorkspace {
         command = ""
         log("> " + source)
         if source == "?" {
-            log("i iI iS ii ie is iz afl afi pdf pdg axt pd [count] px [count] s [symbol or address]")
+            log("i iI iS ii ie is iz afl afi pdf pdc pdg axt pd [count] px [count] s [symbol or address]")
         } else if source.hasPrefix("s ") {
             jump(String(source.dropFirst(2)))
         } else {

@@ -64,7 +64,7 @@ xdotool mousemove --window "$window" 330 102 click 1
 wait_for_request "agfj @"
 : >"$home/requests"
 xdotool key F5
-wait_for_request "pdgj @"
+wait_for_request "pdcj @"
 xdotool key semicolon sleep 0.3 type --delay 40 "adi ui check"
 xdotool key Return
 
@@ -87,7 +87,7 @@ sleep 0.4
 xdotool mousemove 440 102 mousedown 1 sleep 0.1 mousemove 850 205 sleep 0.1 \
         mousemove 1230 365 sleep 0.2 mouseup 1
 wait_for_request "agfj @"
-wait_for_request "pdgj @"
+wait_for_request "pdcj @"
 
 # Drag the split header to the center to detach it, then click Dock.
 xdotool mousemove 955 102 mousedown 1 sleep 0.1 mousemove 830 210 sleep 0.1 \
@@ -119,7 +119,7 @@ xdotool mousemove 388 102 mousedown 1 sleep 0.1 mousemove 815 262 sleep 0.1 \
 wait_for_request "pxj "
 : >"$home/requests"
 xdotool mousemove 65 512 click 1
-wait_for_request "pdgj @"
+wait_for_request "pdcj @"
 wait_for_request "agfj @"
 wait_for_request "pxj "
 
@@ -179,7 +179,7 @@ ADI_R2="$home/r2" /src/.build/debug/ADI --sample &
 app=$!
 window_count 3
 wait_for_request tfj
-wait_for_request "pdgj @"
+wait_for_request "pdcj @"
 wait_for_request "pxj "
 python3 - <<'PY'
 import json, os, pathlib, subprocess

@@ -72,6 +72,10 @@ extension LinuxWorkspace {
     // slot. A stale selection must never redirect N or Y to either one.
     private func canEditSelection() -> Bool {
         guard !loading, !renderFailed else { return false }
+        if tab == .pseudo, !decompiler.supportsEditing {
+            error = "Choose r2ghidra or Kuna to edit pseudocode."
+            return false
+        }
         if tab == .disassembly, member != nil || operand?.member != nil, selectedTypeField == nil {
             error = "Select a struct member in ADI View."
             return false

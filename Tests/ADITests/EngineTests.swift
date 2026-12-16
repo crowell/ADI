@@ -181,6 +181,25 @@ final class EngineTests: XCTestCase {
     }
     #endif
 
+    func testBuiltInPseudocodeAndLineMapping() async throws {
+        let binary = try compileSample()
+        let engine = R2Engine()
+        defer { engine.close() }
+        let info = try await engine.open(binary)
+        XCTAssertTrue(info.decompilers.contains(.pdc))
+        let code = try await engine.decompile(at: info.entry, using: .pdc)
+        XCTAssertTrue(code.code.contains("main"), code.code)
+        XCTAssertFalse(code.lineAddresses.isEmpty)
+        let console = try await engine.query("pdc", at: info.entry)
+        XCTAssertTrue(console.contains("main"))
+        if info.decompilers.contains(.r2ghidra) {
+            let ghidra = try await engine.decompile(at: info.entry, using: .r2ghidra)
+            XCTAssertFalse(ghidra.variables.isEmpty)
+            let again = try await engine.decompile(at: info.entry, using: .pdc)
+            XCTAssertEqual(again.code, code.code)
+        }
+    }
+
     func testAnalysisAndNavigation() async throws {
         let binary = try compileSample()
         let engine = R2Engine()
@@ -927,7 +946,7 @@ final class EngineTests: XCTestCase {
         let otherType = try await fresh.memberType(for: other)
         XCTAssertEqual(fieldType, "int")
         XCTAssertEqual(otherType, "unsigned int")
-        for backend in reopened.info.decompilers {
+        for backend in reopened.info.decompilers where backend.supportsEditing {
             for function in [edit, read, reset, unrelated] {
                 let code = try await fresh.decompile(at: function.address, using: backend)
                 let key = function.address == unrelated.address ? other : renamed

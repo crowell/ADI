@@ -138,8 +138,8 @@ final class R2Engine: @unchecked Sendable {
 
     func decompile(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) async throws -> DecompiledFunction {
         switch backend {
-        case .r2ghidra:
-            return try await withSession { try $0.decompile(at: address) }
+        case .pdc, .r2ghidra:
+            return try await withSession { try $0.decompile(at: address, using: backend) }
         case .kuna:
             return try await withKuna(at: address) { session, job, inferred in
                 try session.renderKuna(job, inferred, at: address, edits: session.kunaEdits[address] ?? [],
@@ -210,7 +210,7 @@ final class R2Engine: @unchecked Sendable {
             var target = TypeTarget(name: name, type: edit?.type ?? frame.originalTypes[name] ?? "Inferred",
                                     storage: .frame(slot), hasOverride: edit != nil)
             // Even a saved register pair or optimized-out slot is editable.
-            if let baseline = try? session.pseudocode(at: address), let xml = try? session.text("pdgx @ \(address)") {
+            if let baseline = try? session.pseudocode(at: address), let xml = try? session.ghidraXML(at: address) {
                 let targets = TypeTarget.collect(signature: "", xml: xml)
                 if let i = session.localIndex(for: slot, name: name, in: frame, xml: xml,
                                               targets: targets, code: baseline) {
@@ -785,7 +785,7 @@ final class R2Engine: @unchecked Sendable {
         let parts = input.split(whereSeparator: { $0.isWhitespace })
         let command: String
         switch parts.first {
-        case "i", "iI", "iS", "ii", "ie", "is", "iz", "afl", "afi", "pdf", "pdg", "axt":
+        case "i", "iI", "iS", "ii", "ie", "is", "iz", "afl", "afi", "pdf", "pdc", "pdg", "axt":
             guard parts.count == 1 else { throw EngineError("This command takes no arguments.") }
             command = String(parts[0])
         case "pd", "px":
@@ -814,6 +814,7 @@ private final class Session: @unchecked Sendable {
     private var sections = [SectionInfo]()
     private var isARM64 = false
     private var hasR2Ghidra = false
+    private var canRoutePlugins = false
     var names = [UInt64: String]()
     private(set) var stringLabels = StringLabels([])
     private var stringTable = [SymbolRow]()
@@ -1284,7 +1285,7 @@ private extension Session {
         }
         // References in the high variables and operations belong to one XML snapshot.
         let baseline = try pseudocode(at: start)
-        let xml = try text("pdgx @ \(start)")
+        let xml = try ghidraXML(at: start)
         let items = try targets(at: start, baseline: baseline, xml: xml)
         let body = try json("pdfj @ \(start)") as? Row
         guard let item = selection.resolve(xml: xml, targets: items, rows: body?.rows("ops") ?? []),
@@ -1330,7 +1331,7 @@ private extension Session {
 
     func targets(at address: UInt64, baseline: DecompiledFunction, xml snapshot: String? = nil) throws -> [TypeTarget] {
         let signature = try signature(at: address)
-        let xml = try snapshot ?? text("pdgx @ \(address)")
+        let xml = try snapshot ?? ghidraXML(at: address)
         var targets = TypeTarget.collect(signature: signature, xml: xml)
         let known = Set(targets.map(\.name))
         for name in baseline.variables.subtracting(known).sorted() {
@@ -1526,31 +1527,47 @@ private extension Session {
         return result
     }
 
+    // Keep plugin selection local to the request. Recent sandboxed r2 builds
+    // protect cmd.pdc and would silently return built-in code for every plugin.
+    func pdc(_ mode: String, at address: UInt64, using backend: DecompilerBackend = .r2ghidra) -> String {
+        if backend == .pdc { return "pdc\(mode) @ \(address)" }
+        if canRoutePlugins { return "pdc\(mode) @ \(address) @e:cmd.pdc=pdg" }
+        return "pdg\(mode) @ \(address)"
+    }
+
+    func ghidraXML(at address: UInt64) throws -> String {
+        try text(pdc("x", at: address))
+    }
+
     func annotatedCode(_ result: Row, at address: UInt64) -> DecompiledFunction {
         let source = result.text("code")
         var fields = result["r2ida_fields"] as? [Row]
         if fields == nil {
             if !source.contains("->") && !source.contains(".") {
                 fields = []
-            } else if let xml = try? text("pdgx @ \(address)") {
+            } else if let xml = try? ghidraXML(at: address) {
                 fields = MemberXML.fields(in: xml, source: source)
             }
         }
         return DecompiledFunction(source: source, annotations: result.rows("annotations"), fields: fields)
     }
 
-    func pseudocode(at address: UInt64) throws -> DecompiledFunction {
-        if let result = try? json("pdgj @ \(address)") as? Row, !result.text("code").isEmpty {
-            return annotatedCode(result, at: address)
+    func pseudocode(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) throws -> DecompiledFunction {
+        if let result = try? json(pdc("j", at: address, using: backend)) as? Row, !result.text("code").isEmpty {
+            if backend == .r2ghidra { return annotatedCode(result, at: address) }
+            return DecompiledFunction(source: result.text("code"), annotations: result.rows("annotations"))
         }
-        let source = try text("pdg @ \(address)")
+        let source = try text(pdc("", at: address, using: backend))
         guard !source.isEmpty, !source.hasPrefix("You need to install") else {
-            throw EngineError("No pseudocode available. Select an analyzed function and check r2ghidra.")
+            throw EngineError("No pseudocode available from \(backend.title). Select an analyzed function.")
         }
         return DecompiledFunction(code: source, lineAddresses: [:])
     }
 
-    func decompile(at address: UInt64) throws -> DecompiledFunction {
+    func decompile(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) throws -> DecompiledFunction {
+        guard backend == .r2ghidra, hasR2Ghidra else {
+            return try pseudocode(at: address, using: .pdc)
+        }
         let baseline = try pseudocode(at: address)
         guard !temporaryTypes.isEmpty || !variableNames.isEmpty || !prototypes.isEmpty || !frameTypes.isEmpty,
               let start = try function(at: address)?.address else { return baseline }
@@ -1655,7 +1672,7 @@ private extension Session {
             try command("e r2ghidra.r2ida=\(option)")
             rollback.append("e r2ghidra.r2ida=")
         }
-        if !rollback.isEmpty, let result = try? json("pdgj @ \(start)") as? Row {
+        if !rollback.isEmpty, let result = try? json(pdc("j", at: start)) as? Row {
             let applied = result["r2ida_typed"] as? [String] ?? []
             let typed = annotatedCode(result, at: start)
             if (!stacked.isEmpty || !applied.isEmpty), fallback.keys.allSatisfy({ typed.declarations[$0] != nil }) {
@@ -1826,8 +1843,9 @@ private extension Session {
         let entry = try rows("iej").first?.value("vaddr")
         let start = main?.address ?? entry ?? functions.first?.address ?? sections.first?.address ?? 0
         isARM64 = arch == "arm64" || arch == "aarch64"
+        canRoutePlugins = try text("e cmd.pdc @e:cmd.pdc=pdg") == "pdg"
         hasR2Ghidra = try text("pdg?").contains("Ghidra")
-        var decompilers = Set<DecompilerBackend>()
+        var decompilers: Set<DecompilerBackend> = [.pdc]
         if hasR2Ghidra { decompilers.insert(.r2ghidra) }
         if kuna != nil { decompilers.insert(.kuna) }
         let symbols = try self.symbols("isj")

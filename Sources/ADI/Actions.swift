@@ -35,7 +35,7 @@ extension Workspace {
     }
 
     var canEditPseudocode: Bool {
-        !loadingViews.contains(.pseudo) && viewErrors[.pseudo] == nil
+        decompiler.supportsEditing && !loadingViews.contains(.pseudo) && viewErrors[.pseudo] == nil
     }
 
     // A Kuna spelling alone can be a local call or an unresolved import.
@@ -287,6 +287,8 @@ extension Workspace {
             guard let index = info?.functions.firstIndex(where: { $0.address == edit }) else { return }
             let name: String
             switch decompiler {
+            case .pdc:
+                throw TypeIssue("Choose r2ghidra or Kuna to rename pseudocode variables.")
             case .kuna:
                 let result = try await session.renameKunaVariable(at: edit, from: old, to: text)
                 guard session === engine else { return }
@@ -397,7 +399,7 @@ extension Workspace {
         switch input {
         case "clear": logs.removeAll()
         case "?", "help":
-            log("i  iI  iS  ii  ie  is  iz  afl  afi  pdf  pd [count]  px [count]  pdg  axt  s [address or name]  clear")
+            log("i  iI  iS  ii  ie  is  iz  afl  afi  pdf  pd [count]  px [count]  pdc  pdg  axt  s [address or name]  clear")
         case "s": log(address.r2Address)
         case _ where input.hasPrefix("s "):
             if let seek = destination(for: String(input.dropFirst(2))) {
