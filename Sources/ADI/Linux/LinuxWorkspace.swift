@@ -48,6 +48,8 @@ final class LinuxWorkspace {
     var types: [TypeInfo] = []
     var bytes: [UInt8] = []
     var hexBase: UInt64 = 0
+    var hexAnchor: UInt64?
+    var hexSelection: HexSelection { HexSelection(anchor: hexAnchor ?? address, cursor: address) }
     var logs = [String]()
     var functionFilter = ""
     var command = ""
@@ -314,6 +316,7 @@ final class LinuxWorkspace {
         if let source { activate(source) }
         searchTask?.cancel()
         pendingMemberJump = nil
+        hexAnchor = nil
         address = value
         operand = token
         member = token?.member
@@ -508,6 +511,7 @@ final class LinuxWorkspace {
             let value = try await session.bytes(at: base, count: Int(count))
             try Task.checkCancellation()
             bytes = value
+            hexAnchor = nil
             hexBase = base
         case .types:
             let list = try await session.types()

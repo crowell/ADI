@@ -54,6 +54,18 @@ check_filter() {
 
 wait_for_request "agfj @"
 window=$(timeout 5 xdotool search --sync --onlyvisible --name '^ADI$')
+xdotool windowfocus --sync "$window" mousemove --window "$window" 556 102 click 1
+wait_for_request "pxj "
+# Drag down two rows at the same byte column. Both endpoints are included.
+xdotool mousemove 660 142 mousedown 1 sleep 0.1 mousemove 675 162 sleep 0.15 \
+        mousemove 660 182 sleep 0.15 mouseup 1 sleep 0.5
+for i in $(seq 1 30); do
+    xdotool key ctrl+c sleep 0.1
+    copied=$(timeout 1 xclip -selection clipboard -o 2>/dev/null || true)
+    if echo "$copied" | grep -Eq '^([0-9A-F]{2} ){32}[0-9A-F]{2}$'; then break; fi
+done
+echo "$copied" | grep -Eq '^([0-9A-F]{2} ){32}[0-9A-F]{2}$' || { echo "Hex selection copy failed" >&2; exit 1; }
+echo "ADI UI passed: multi-row hex selection and copy"
 xdotool windowfocus --sync "$window" mousemove --window "$window" 680 102 click 1
 wait_for_request tfj
 xdotool mousemove --window "$window" 368 136 click 1 type --delay 60 xnyg

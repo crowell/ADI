@@ -418,6 +418,9 @@ struct Desktop: View {
         return HStack(spacing: 14) {
             Text(model.address.r2Address)
             Text(offset)
+            if model.tab == .hex, let anchor = model.hexAnchor, anchor != model.address {
+                Text("\(model.hexSelection.range.count) bytes").foregroundStyle(Ink.blue)
+            }
             if let token = model.operand { Text(token.text).foregroundStyle(Ink.blue) }
             if model.tab == .pseudo, let code = model.code {
                 if !code.unresolvedTypes.isEmpty {

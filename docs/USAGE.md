@@ -51,9 +51,9 @@ In **ADI View-A**, press **F5** on a function, then **⇧⌘D** to float **Pseud
 
 ## Select bytes in Hex View
 
-On macOS, drag through the hex digits or ASCII characters to select bytes across rows. Both columns highlight the same range. **Shift-click** or hold **Shift** and use the arrow keys to extend the selection within the loaded page. Click once to return to a single byte.
+Drag through the hex digits or ASCII characters to select bytes across rows within the loaded page. Both columns highlight the same range. Click once to return to a single byte.
 
-Press **⌘C** to copy the selection as space-separated hex bytes. Right-click for **Copy selection as ASCII**. Nonprintable bytes appear as dots.
+Press **⌘C** on macOS or **Ctrl+C** on Linux and Windows to copy the selection as space-separated hex bytes. On macOS, **Shift-click** or use **Shift** with the arrow keys to extend the selection. Right-click for **Copy selection as ASCII**. Nonprintable bytes appear as dots.
 
 ## Work with types
 

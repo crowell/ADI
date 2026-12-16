@@ -65,48 +65,89 @@ struct Pseudocode: View {
 
 struct HexView: View {
     let model: LinuxWorkspace
+    @GestureState private var drag: HexSelection?
+    @FocusState private var focused: Bool
+
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let columns = width >= 725 ? 16 : width >= 438 ? 8 : width >= 290 ? 4 : 2
+            let grid = HexGrid(base: model.hexBase, count: model.bytes.count, columns: columns,
+                               digits: model.hexBase.padded(model.info?.bits ?? 64).count,
+                               characterWidth: 8, rowHeight: 20)
             // Rebuild cached lazy rows when resizing changes the byte grouping.
             ScrollViewReader { reader in
-                bytes(columns: columns)
+                bytes(grid)
                     .onChange(of: model.address, initial: true) { _, address in
-                        if address >= model.hexBase && address - model.hexBase < UInt64(model.bytes.count) {
-                            reader.scrollTo(Int(address - model.hexBase) / columns)
+                        if address >= grid.base && address - grid.base < UInt64(grid.count) {
+                            reader.scrollTo(Int(address - grid.base) / columns)
                         }
                     }
             }.id(columns)
         }
     }
 
-    private func bytes(columns: Int) -> some View {
-        let address = model.address
+    private func select(_ selection: HexSelection) {
+        model.select(selection.cursor, in: .hex)
+        model.hexAnchor = selection.anchor
+        focused = true
+    }
+
+    private func bytes(_ grid: HexGrid) -> some View {
+        let selection = drag ?? model.hexSelection
+        let picked = selection.bytes(in: model.bytes, base: grid.base)
+        let rows = (grid.count + grid.columns - 1) / grid.columns
         return ScrollView([.horizontal, .vertical]) {
-            LazyVStack(alignment: .leading, spacing: 1) {
-                ForEach(0..<((model.bytes.count + columns - 1) / columns), id: \.self) { i in
-                    let start = i * columns
-                    let slice = model.bytes[start..<min(start + columns, model.bytes.count)]
-                    let base = model.hexBase + UInt64(start)
-                    HStack(spacing: 8) {
-                        Text(base.padded(model.info?.bits ?? 64)).foregroundStyle(Ink.blue)
-                        ForEach(slice.indices, id: \.self) { index in
-                            let site = model.hexBase + UInt64(index)
-                            Button {
-                                model.select(site, in: .hex)
-                            } label: {
-                                Text(String(format: "%02X", model.bytes[index]))
-                                    .foregroundStyle(site == address ? Color.white : Ink.dark)
-                                    .background(site == address ? Ink.blue : Color.clear)
-                            }.buttonStyle(.plain)
-                        }
-                        Text(String(slice.map { (32...126).contains($0) ? Character(UnicodeScalar($0)) : "." }))
-                            .foregroundStyle(Color.gray)
-                    }.font(Ink.mono).frame(height: 19).id(i)
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(0..<rows, id: \.self) { i in
+                    row(i, grid: grid, picked: picked.indices).id(i)
                 }
-            }.padding(12)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { (point: CGPoint) in
+                if let site = grid.address(at: point) { select(HexSelection(anchor: site, cursor: site)) }
+            }
+            .simultaneousGesture(DragGesture(minimumDistance: 2)
+                .updating($drag) { value, state, _ in
+                    state = grid.selection(from: value.startLocation, to: value.location)
+                }
+                .onEnded { value in
+                    if let range = grid.selection(from: value.startLocation, to: value.location) { select(range) }
+                })
+            .padding(12)
         }
+        .focusable().focused($focused)
+        .onCopyCommand {
+            guard !picked.isEmpty else { return [] }
+            return [NSItemProvider(object: picked.hexText as NSString)]
+        }
+    }
+
+    private func row(_ number: Int, grid: HexGrid, picked: Range<Int>) -> some View {
+        let start = number * grid.columns
+        let site = grid.base + UInt64(start)
+        let width = grid.characterWidth
+        return HStack(spacing: 0) {
+            Text(site.padded(model.info?.bits ?? 64)).foregroundStyle(Ink.blue)
+                .frame(width: CGFloat(grid.hexStart) * width, alignment: .leading)
+            ForEach(0..<grid.columns, id: \.self) { column in
+                let index = start + column
+                let next = column + 1 == grid.columns ? grid.asciiStart : grid.hexColumn(column + 1)
+                let value = index < grid.count ? String(format: "%02X", model.bytes[index]) : ""
+                Text(value)
+                    .foregroundStyle(picked.contains(index) ? Color.white : Ink.dark)
+                    .background(picked.contains(index) ? Ink.blue : Color.clear)
+                    .frame(width: CGFloat(next - grid.hexColumn(column)) * width, alignment: .leading)
+            }
+            ForEach(0..<grid.columns, id: \.self) { column in
+                let index = start + column
+                let value = index < grid.count ? model.bytes[index...index].asciiText : ""
+                Text(verbatim: value)
+                    .foregroundStyle(picked.contains(index) ? Color.white : Color.gray)
+                    .frame(width: width)
+                    .background(picked.contains(index) ? Ink.blue : Color.clear)
+            }
+        }.font(Ink.mono).frame(height: grid.rowHeight)
     }
 }
 
