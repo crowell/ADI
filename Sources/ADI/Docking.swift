@@ -8,6 +8,7 @@ private struct SavedDesktop: Codable {
     var debugPanes: Set<DebugPane>
     var showLegend, showBytes, graphEnabled: Bool
     var fontSize: CGFloat
+    var showAI: Bool?
 }
 
 @MainActor
@@ -16,6 +17,7 @@ extension Workspace {
         var items = tabs.map(DockPanel.view)
         if showFunctions { items.append(.functions) }
         if showOutput { items.append(.output) }
+        if showAI { items.append(.ai) }
         for pane in DebugPane.allCases where debugPanes.contains(pane) { items.append(.debug(pane)) }
         if showMap {
             let site = dock.site(of: .view(.disassembly))
@@ -46,6 +48,7 @@ extension Workspace {
         switch pane {
         case .functions: showFunctions = true
         case .output: showOutput = true
+        case .ai: showAI = true
         case .overview: showMap = true
         case .debug(let kind): debugPanes.insert(kind)
         case .view(let view): show(view); return
@@ -63,6 +66,7 @@ extension Workspace {
         case .functions: showFunctions = false
         case .overview: showMap = false
         case .output: showOutput = false
+        case .ai: showAI = false
         case .debug(let kind): debugPanes.remove(kind)
         case .view(let view): closeTab(view); return
         }
@@ -102,7 +106,7 @@ extension Workspace {
                                  lower: rightLowerHeight, output: outputHeight, showFunctions: showFunctions,
                                  showOutput: showOutput, showMap: showMap, debugPanes: debugPanes,
                                  showLegend: showLegend, showBytes: showBytes, graphEnabled: graphEnabled,
-                                 fontSize: fontSize)
+                                 fontSize: fontSize, showAI: showAI)
         if let data = try? JSONEncoder().encode(state) {
             UserDefaults.standard.set(data, forKey: "savedDesktop")
             log("Saved desktop for future sessions.")
@@ -124,6 +128,7 @@ extension Workspace {
         showMap = state.showMap
         showFunctions = state.showFunctions
         showOutput = state.showOutput
+        showAI = state.showAI ?? false
         debugPanes = state.debugPanes
         showLegend = state.showLegend
         showBytes = state.showBytes
@@ -140,6 +145,7 @@ extension Workspace {
         showFunctions = true
         showMap = true
         showOutput = true
+        showAI = false
         showLegend = true
         showBytes = false
         sidebarWidth = 274

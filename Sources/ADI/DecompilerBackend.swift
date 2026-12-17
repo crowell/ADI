@@ -4,6 +4,8 @@ struct DecompilerBackend: Hashable, Sendable {
     static let pdc = Self("pdc")
     static let r2ghidra = Self("pdg")
     static let kuna = Self(nil)
+    static let r2ai = Self("r2ai")
+    static let decai = Self("decai")
     private static let plugins = [r2ghidra, Self("pdd"), Self("pdq"), Self("pdw")]
 
     private let command: String?
@@ -27,11 +29,14 @@ struct DecompilerBackend: Hashable, Sendable {
         case "pdw": "r2zword (pdw)"
         case "pd:w": "r2zword (pd:w)"
         case "CLd": "DWARF (CLd)"
+        case "r2ai": "r2ai (-d)"
+        case "decai": "decai (-d)"
         case let name?: name
         }
     }
 
     var supportsEditing: Bool { self == .r2ghidra || self == .kuna }
+    var isAI: Bool { self == .r2ai || self == .decai }
 
     /// The index needs field ownership and token ranges from the same backend
     /// that displays a selected result. Read-only plugins lack this metadata.
@@ -60,11 +65,17 @@ struct DecompilerBackend: Hashable, Sendable {
                 found.insert(plugin)
             }
         }
+        // The C plugin and older JS plugins can be present without an LDj entry.
+        for plugin in [r2ai, decai] where !found.contains(plugin) {
+            guard let name = plugin.command else { continue }
+            let usage = try help(name + " -h")
+            if usage.contains(name + " -d") { found.insert(plugin) }
+        }
         return found
     }
 
     static func choices(in info: BinaryInfo) -> [Self] {
-        let known = [pdc] + plugins + [kuna]
+        let known = [pdc] + plugins + [kuna, r2ai, decai]
         let extra = info.decompilers.subtracting(known).sorted { $0.title < $1.title }
         return known.filter(info.decompilers.contains) + extra + known.filter { !info.decompilers.contains($0) }
     }
@@ -73,6 +84,7 @@ struct DecompilerBackend: Hashable, Sendable {
     // setting and silently return built-in code if we try to change it.
     func request(_ mode: String, at address: UInt64, canRoute: Bool) -> String {
         guard let command, self != .pdc else { return "pdc\(mode) @ \(address)" }
+        if isAI { return "\(command) -d @ \(address)" }
         // r2dec uses A for annotated code and j for its own JSON format.
         let suffix = command == "pdd" && mode == "j" ? "A" : mode
         if canRoute { return "pdc\(suffix) @ \(address) @e:cmd.pdc=\(command)" }

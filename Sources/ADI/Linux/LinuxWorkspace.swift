@@ -11,6 +11,7 @@ final class LinuxWorkspace {
     var document: URL?
     var engine = R2Engine()
     let debugger = DebugSession()
+    var ai = AIChat()
     var address: UInt64 = 0
     var desktop = DesktopLayout() {
         didSet {
@@ -159,6 +160,7 @@ final class LinuxWorkspace {
     }
 
     func close() {
+        ai.shutdown()
         closing = true
         if desktopSave != nil { writeDesktop(pinned: false) }
         cancelOpen()
@@ -189,6 +191,8 @@ final class LinuxWorkspace {
                 let (path, edits, source, loaded, strings, warnings) = try await session.openDocument(url)
                 try Task.checkCancellation()
                 renderTask?.cancel()
+                ai.shutdown()
+                ai = AIChat()
                 engine.close()
                 engine = session
                 binary = path
@@ -264,6 +268,12 @@ final class LinuxWorkspace {
         let before = layout.visible
         desktop.layout.activate(panel)
         reconcile(before, selecting: panel.view)
+    }
+
+    func hideAI() {
+        let before = layout.visible
+        desktop.layout.hideAI()
+        reconcile(before)
     }
 
     func hideOutput() {
@@ -446,6 +456,12 @@ final class LinuxWorkspace {
         }
     }
 
+    func reloadAICode() {
+        if layout.visible.contains(.pseudo) {
+            render([.pseudo] + Subview.allCases.filter { $0 != .pseudo && loadingViews.contains($0) })
+        }
+    }
+
     func switchGraph() {
         graph.toggle()
         display(.disassembly)
@@ -510,6 +526,10 @@ final class LinuxWorkspace {
         case .pseudo:
             guard let start else { throw TypeIssue("Choose a function to decompile.") }
             guard info.decompilers.contains(decompiler) else { throw TypeIssue(decompiler.status(in: info)) }
+            if decompiler.isAI {
+                code = ai.code[AIChat.CodeKey(backend: decompiler, address: start)]
+                return
+            }
             let value = try await session.decompile(at: start, using: decompiler)
             try Task.checkCancellation()
             code = value

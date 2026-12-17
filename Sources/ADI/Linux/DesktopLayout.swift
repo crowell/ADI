@@ -56,7 +56,7 @@ struct DesktopSettings: Codable {
               value.sizes.allSatisfy({ site, length in
                   site != .center && site != .floating && length.isFinite && length > 0
               }),
-              value.windows.keys.allSatisfy({ $0 == .functions || $0 == .output || $0.view != nil }) else {
+              value.windows.keys.allSatisfy({ $0 == .functions || $0 == .output || $0 == .ai || $0.view != nil }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return saved

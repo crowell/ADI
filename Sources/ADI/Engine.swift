@@ -158,6 +158,7 @@ final class R2Engine: @unchecked Sendable {
     }
 
     func decompile(at address: UInt64, using backend: DecompilerBackend = .r2ghidra) async throws -> DecompiledFunction {
+        if backend.isAI { return try await aiCode(at: address, using: backend) }
         if backend == .kuna {
             return try await withKuna(at: address) { session, job, inferred in
                 try session.renderKuna(job, inferred, at: address, edits: session.kunaEdits[address] ?? [],
@@ -404,7 +405,7 @@ final class R2Engine: @unchecked Sendable {
         }
         if (backend != .kuna || function.isImport),
            (try? FunctionDeclaration(function.displaySignature)) != nil { return function.displaySignature }
-        if !function.isImport, let code = try? await decompile(at: function.address, using: backend),
+        if !backend.isAI, !function.isImport, let code = try? await decompile(at: function.address, using: backend),
            let token = code.functionReferences.values.joined().first(where: {
                $0.access == .declaration && $0.address == function.address
            }) {
@@ -800,7 +801,75 @@ final class R2Engine: @unchecked Sendable {
         }
     }
 
-    func query(_ input: String, at address: UInt64) async throws -> String {
+    func enableAI() async throws -> AISettings? {
+        try await withSession { session in
+            guard session.projectDirectory != nil else { throw EngineError("Enable AI for this file first.") }
+            session.aiEnabled = true
+            guard session.decompilers.contains(.r2ai) else { return nil }
+            let settings = try session.ai.configure()
+            session.aiSettings = settings
+            return settings
+        }
+    }
+
+    func configureAI(_ connection: AIConnection, key: String) async throws {
+        try await withSession { session in
+            guard session.aiSettings?.providers.contains(connection.provider) == true else {
+                throw EngineError("Choose an installed r2ai provider.")
+            }
+            try session.ai.apply(connection)
+            if !key.isEmpty && !connection.isAgent { try AIKeyFile.save(key, for: connection.provider) }
+            session.aiSettings?.connection = connection
+        }
+    }
+
+    func submitAI(_ request: AIRequest, connection: AIConnection) async throws -> Int {
+        try await withSession { session in
+            guard let settings = session.aiSettings else { throw EngineError("Enable r2ai first.") }
+            return try session.ai.enqueue(request.command(), connection: connection, tools: request.tools && settings.supportsTools)
+        }
+    }
+
+    func aiTasks() async throws -> [AITask] {
+        try await withSession { try $0.ai.tasks() }
+    }
+
+    func reviewAI(_ task: AITask, approve: Bool, at address: UInt64) async throws {
+        try await withSession { try $0.ai.answer(task, approve: approve, at: address) }
+    }
+
+    func discardAI(_ id: Int) async {
+        guard id > 0 else { return }
+        _ = try? await withSession { try $0.text("r2ai -sk \(id)") }
+    }
+
+    private func aiCode(at address: UInt64, using backend: DecompilerBackend) async throws -> DecompiledFunction {
+        let line = backend.request("", at: address, canRoute: false)
+        if backend == .decai {
+            return try await withSession { session in
+                guard session.aiEnabled, session.decompilers.contains(.decai) else {
+                    throw EngineError("Enable decai for this file first.")
+                }
+                return try R2AI.code(session.text(line), backend: backend)
+            }
+        }
+        let id = try await withSession { session in
+            guard let connection = session.aiSettings?.connection else { throw EngineError("Enable r2ai first.") }
+            return try session.ai.enqueue(line, connection: connection, tools: false)
+        }
+        defer { Task { await self.discardAI(id) } }
+        while true {
+            try await Task.sleep(for: .milliseconds(350))
+            guard let task = try await aiTasks().first(where: { $0.id == id }) else {
+                throw EngineError("The r2ai decompilation task disappeared.")
+            }
+            if let message = task.failure { throw EngineError(message) }
+            if let result = task.result { return try R2AI.code(result, backend: backend) }
+            if task.state == "wait-approve" { throw EngineError("Decompilation does not allow tool calls.") }
+        }
+    }
+
+    static func readOnlyCommand(_ input: String) throws -> String {
         let parts = input.split(whereSeparator: { $0.isWhitespace })
         let command: String
         switch parts.first {
@@ -816,6 +885,11 @@ final class R2Engine: @unchecked Sendable {
         default:
             throw EngineError("Unsupported command. Type ? to list the available read-only commands.")
         }
+        return command
+    }
+
+    func query(_ input: String, at address: UInt64) async throws -> String {
+        let command = try Self.readOnlyCommand(input)
         return try await withSession { try $0.text("\(command) @ \(address)") }
     }
 }
@@ -832,7 +906,10 @@ private final class Session: @unchecked Sendable {
     private let output = Pipe()
     private var sections = [SectionInfo]()
     private var isARM64 = false
-    private var decompilers = Set<DecompilerBackend>()
+    private(set) var decompilers = Set<DecompilerBackend>()
+    var ai: R2AI { R2AI(text: text) }
+    var aiEnabled = false
+    var aiSettings: AISettings?
     private var hasR2Ghidra: Bool { decompilers.contains(.r2ghidra) }
     private var canRoutePlugins = false
     var names = [UInt64: String]()
@@ -922,8 +999,8 @@ private final class Session: @unchecked Sendable {
             process.environment = child
         }
         #endif
-        // Ordinary analysis uses -S, which prohibits even prj save. Only
-        // explicit project sessions need file output. Keep the binary read-only,
+        // Ordinary analysis uses -S, which prohibits prj save and ACP.
+        // Project export and opt-in AI sessions keep the binary read-only,
         // disable startup scripts and sandbox the native project loader.
         // r2 6.2.6 treats "--" as opening a session without a file. Pass
         // the absolute filename as one argv element, never a shell command.
