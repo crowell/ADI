@@ -7,7 +7,9 @@ extension Notification.Name {
 
 struct ListingView: NSViewRepresentable {
     let instructions: [Instruction]
-    let function: FunctionInfo?
+    let functions: [FunctionInfo]
+    let generation: UInt64
+    let requestPage: (ListingDirection, Int) -> Void
     let section: String
     let arm: Bool
     let selection: UInt64
@@ -34,9 +36,10 @@ struct ListingView: NSViewRepresentable {
         view.action = action
         view.jump = jump
         view.setMarkers(breakpoints: breakpoints, programCounter: programCounter)
-        view.update(.assembly(instructions, function, section, showBytes, arm),
+        view.requestPage = requestPage
+        view.update(.assembly(instructions, functions, section, showBytes, arm),
                     fontSize: fontSize, dark: scheme == .dark, selection: selection, search: search,
-                    selectedOperand: selectedOperand)
+                    selectedOperand: selectedOperand, generation: generation)
     }
 }
 
@@ -136,7 +139,7 @@ struct DebugLineMarker {
 }
 
 private enum CodeSource: Equatable {
-    case assembly([Instruction], FunctionInfo?, String, Bool, Bool)
+    case assembly([Instruction], [FunctionInfo], String, Bool, Bool)
     case pseudocode(String)
 }
 
@@ -168,6 +171,11 @@ private final class CodeScrollView: NSScrollView {
         return scroll
     }
 
+    override func reflectScrolledClipView(_ clipView: NSClipView) {
+        super.reflectScrolledClipView(clipView)
+        (documentView as? CodeTextView)?.viewportChanged()
+    }
+
     override func layout() {
         super.layout()
         (documentView as? CodeTextView)?.resizeDocument()
@@ -177,6 +185,10 @@ private final class CodeScrollView: NSScrollView {
 /// TextKit handles glyphs, selection, accessibility and clipboard operations. The fixed-height
 /// paragraphs keep address rows and the control-flow gutter aligned as the font size changes.
 private final class CodeTextView: NSTextView {
+    var requestPage: ((ListingDirection, Int) -> Void)?
+    private var generation: UInt64?
+    private var checkingViewport = false
+    private var awaitingReveal = false
     var select: ((UInt64) -> Void)?
     var selectOperand: ((UInt64, AssemblyToken?) -> Void)?
     private var selectedOperand: AssemblyToken?
@@ -224,10 +236,32 @@ private final class CodeTextView: NSTextView {
         needsDisplay = true
     }
 
+    /// Observe the clip view so trackpads, wheel events and scrollbar drags
+    /// all drive the same prefetch. Coalesce intermediate TextKit layout events.
+    func viewportChanged() {
+        guard !checkingViewport, requestPage != nil else { return }
+        checkingViewport = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.checkingViewport = false
+            guard self.window != nil, !self.awaitingReveal, let request = self.requestPage, self.rowCount > 0 else { return }
+            ListingPager.prefetch(viewport: self.visibleRect, contentHeight: self.bounds.height,
+                                  lineHeight: self.style.lineHeight, request: request)
+        }
+    }
+
     func update(_ newSource: CodeSource, fontSize: CGFloat, dark: Bool, selection: UInt64?, search: String,
-                selectedOperand: AssemblyToken? = nil) {
-        let changed = source != newSource || style.dark != dark || style.font.pointSize != fontSize
+                selectedOperand: AssemblyToken? = nil, generation: UInt64? = nil) {
+        let changed = generation != self.generation || source != newSource || style.dark != dark || style.font.pointSize != fontSize
+        var anchored = false
         if changed {
+            let previous = listing
+            let viewport = visibleRect
+            let keepPosition = generation != nil && generation == self.generation && address == selection
+            let height = style.lineHeight
+            let top = max(0, Int(floor((viewport.minY - textContainerOrigin.y) / height)))
+            let range = selectedRange()
+            self.generation = generation
             source = newSource
             style = CodeStyle(fontSize: fontSize, dark: dark)
             backgroundColor = style.backgroundColor
@@ -235,13 +269,27 @@ private final class CodeTextView: NSTextView {
             setSelectedRange(NSRange(location: 0, length: 0))
             activeRow = 0
             switch newSource {
-            case let .assembly(instructions, function, section, bytes, arm):
+            case let .assembly(instructions, functions, section, bytes, arm):
                 style.arm = arm
-                let model = CodeListing(instructions: instructions, function: function, section: section,
+                let model = CodeListing(instructions: instructions, functions: functions, section: section,
                                         showBytes: bytes, style: style)
                 listing = model
                 rowCount = model.addresses.count
                 install(model.text, inset: 47 + markerWidth)
+                // An address may occupy several header/label rows. Measure
+                // relative to its instruction, including the partial row offset.
+                if keepPosition, let previous, previous.addresses.indices.contains(top),
+                   let oldRow = previous.instructionRows[previous.addresses[top]],
+                   let newRow = model.instructionRows[previous.addresses[top]] {
+                    let offset = (viewport.minY - textContainerOrigin.y) / height - CGFloat(oldRow)
+                    let y = textContainerOrigin.y + (CGFloat(newRow) + offset) * style.lineHeight
+                    if range.length > 0, let moved = previous.translate(range, to: model) {
+                        setSelectedRange(moved)
+                    }
+                    scroll(NSPoint(x: viewport.minX, y: y))
+                    anchored = true
+                }
+                activeRow = -1
             case let .pseudocode(code):
                 listing = nil
                 lineStarts = [0] + code.utf16.enumerated().compactMap { $0.element == 10 ? $0.offset + 1 : nil }
@@ -252,13 +300,24 @@ private final class CodeTextView: NSTextView {
         }
         if changed || address != selection {
             address = selection
+            awaitingReveal = false
             if let selection, let listing {
-                let index = listing.instructionRows[selection] ?? listing.addresses.lastIndex { $0 <= selection } ?? 0
-                if changed || listing.addresses.indices.contains(activeRow) && listing.addresses[activeRow] != selection {
+                if let index = listing.instructionRows[selection],
+                   changed || !listing.addresses.indices.contains(activeRow) || listing.addresses[activeRow] != selection {
                     activate(index)
                 }
-                if changed {
-                    DispatchQueue.main.async { [weak self] in self?.reveal(initial: true) }
+                if changed && !anchored {
+                    // Ignore the temporary top-of-document clip while an
+                    // explicit jump is waiting for its first layout pass.
+                    awaitingReveal = true
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.awaitingReveal, self.generation == generation, self.address == selection else { return }
+                        self.awaitingReveal = false
+                        self.reveal(initial: true)
+                        self.viewportChanged()
+                    }
+                } else if anchored {
+                    viewportChanged()
                 } else {
                     reveal(initial: false)
                 }
@@ -326,6 +385,15 @@ private final class CodeTextView: NSTextView {
         storage.endEditing()
         layout.ensureLayout(for: container)
         textSize = layout.usedRect(for: container).size
+        if listing != nil {
+            // During replacements TextKit can report the entire unbounded
+            // text container as used. Measure the actual line fragments.
+            var width: CGFloat = 0
+            layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, used, _, _, _ in
+                width = max(width, used.maxX)
+            }
+            textSize.width = width
+        }
         resizeDocument()
         needsDisplay = true
     }
@@ -340,7 +408,7 @@ private final class CodeTextView: NSTextView {
     private func activate(_ row: Int) {
         guard row >= 0, row < rowCount else { return }
         if let listing, let manager = layoutManager {
-            let old = listing.addresses[activeRow]
+            let old = listing.addresses.indices.contains(activeRow) ? listing.addresses[activeRow] : nil
             let new = listing.addresses[row]
             for index in listing.addresses.indices where listing.addresses[index] == old || listing.addresses[index] == new {
                 let color = listing.addresses[index] == new ? style.color(0x0044ff, 0xffaa00) : style.addressColor
@@ -352,6 +420,7 @@ private final class CodeTextView: NSTextView {
     }
 
     private func reveal(initial: Bool) {
+        guard activeRow >= 0 else { return }
         let y = textContainerOrigin.y + CGFloat(activeRow) * style.lineHeight
         let viewport = visibleRect
         if initial || y < viewport.minY || y + style.lineHeight > viewport.maxY {
@@ -431,9 +500,11 @@ private final class CodeTextView: NSTextView {
         guard rowCount > 0 else { return }
         let origin = textContainerOrigin.y
         let height = style.lineHeight
-        let rowY = origin + CGFloat(activeRow) * height
-        style.selectionColor.setFill()
-        NSRect(x: gutter, y: rowY, width: bounds.width - gutter, height: height).fill()
+        if activeRow >= 0 {
+            let rowY = origin + CGFloat(activeRow) * height
+            style.selectionColor.setFill()
+            NSRect(x: gutter, y: rowY, width: bounds.width - gutter, height: height).fill()
+        }
         style.color(0xececec, 0x383838).setFill()
         NSRect(x: gutter - 4, y: rect.minY, width: 4, height: rect.height).fill()
         style.color(0xc0c0c0, 0x575757).setFill()
@@ -708,7 +779,7 @@ private final class CodeTextView: NSTextView {
     }
 
     @objc private func followOperand() {
-        guard let listing else { return }
+        guard let listing, listing.addresses.indices.contains(activeRow) else { return }
         follow?(listing.addresses[activeRow])
     }
 

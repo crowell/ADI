@@ -209,6 +209,8 @@ Use Xcode with an instruction-breakpoint capable LLDB adapter. Check availabilit
 | ⇧⌘S | Save an ADI database (`.adi`) |
 | ⌘/ | Show the keyboard reference |
 
+In **ADI View-A**, press **Space** to switch from the graph to the linear listing. Scroll up or down through neighboring functions in the same mapped section. ADI loads more instructions as you scroll and keeps your selection and jump history intact. Click an instruction to select it and synchronize the other views.
+
 Pan by dragging the graph or the rectangle in Graph overview. Pinch or use Command-scroll to zoom. The small controls on a block change its color, edit a comment or collapse its instructions. These layout changes last for the current graph view.
 
 In the graph or linear listing, click an operand to highlight matches. Press **X** on a string label, quoted string, call target or branch destination to see incoming references to that address. On a register, stack variable or constant, **X** lists matching instructions in the loaded part of the current function. These matches use the displayed operand spelling. Click the mnemonic or whitespace on a row to get references to the instruction itself.
@@ -229,6 +231,6 @@ The Output command line accepts a subset of read-only r2 queries. Type ? for the
 - An `.adi` database contains JSON annotations and the original binary’s path, size and modification time. Keep the binary in place. ADI checks the file identity before it reruns analysis and restores annotations.
 - **Upgrading from R2IDA** — ADI copies your preferences once. If a binary has no ADI database, ADI looks for matching edits in `~/Library/Application Support/R2IDA/Databases`. You can also open a saved `.r2ida` file directly. Use [Save ADI Database As](#save-and-open-radare2-projects) to keep a separate `.adi` copy.
 - radare2 selects the architecture and recovers functions, stack variables and types. Line mapping depends on the addresses supplied by the selected decompiler.
-- Graphs above 1,000 blocks or 5,000 instructions fall back to linear disassembly. The linear listing shows the selected function with surrounding context, or an instruction window for very large functions. Hex pages cover up to 2 KiB. Find operates on the loaded view or filters the active table.
+- Graphs above 1,000 blocks or 5,000 instructions fall back to linear disassembly. The linear listing keeps a window of instructions in memory as you scroll. Hex pages cover up to 2 KiB. Find operates on the loaded view or filters the active table.
 - This version supports one active binary and one view of each kind. Docking uses fixed groups. The debugger launches local Mach-O executables supported by this Mac and its LLDB. Attaching to an existing process, remote debugging and disassembly of loaded system libraries are outside its scope.
 - IDA databases, IDAPython, Lumina, and IDA plug-ins are unsupported.

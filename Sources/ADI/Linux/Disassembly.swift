@@ -8,6 +8,9 @@ struct LinuxDisassembly: View {
     let blocks: [BasicBlock]
     let instructions: [Instruction]
     let function: FunctionInfo?
+    let functions: [FunctionInfo]
+    let generation: UInt64
+    let extend: (ListingDirection, Int) -> Void
     let graph: Bool
     let arm: Bool
     let address: UInt64
@@ -21,54 +24,70 @@ struct LinuxDisassembly: View {
     @State private var cache = AssemblyCache()
     @State private var folded = Set<UInt64>()
     @State private var position = ScrollPosition()
-    @State private var viewport = CGRect.zero
+    @State private var previous: AssemblyScroll?
     @State private var dragOrigin: CGPoint?
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let input = AssemblyDocument.Input(blocks: graph ? blocks : [], lines: graph ? [] : instructions,
-                                           function: function, graph: graph, arm: arm, folded: folded)
+                                           function: graph ? function : nil, graph: graph, arm: arm, folded: folded,
+                                           functions: functions)
         let page = cache.document(for: input)
         GeometryReader { proxy in
             let view = AssemblyViewport(page: page, size: proxy.size, zoom: zoom)
-            ScrollView([.horizontal, .vertical]) {
-                Canvas { context, _ in
-                    view.draw(in: &context, visible: viewport, address: address, operand: selectedOperand,
-                              breakpoints: breakpoints, programCounter: programCounter,
-                              dark: scheme == .dark)
+            let shift = previous?.shift(to: view, generation: generation) ?? 0
+            let viewport = (previous?.rect ?? .zero).offsetBy(dx: 0, dy: shift)
+            ScrollViewReader { reader in
+                ScrollView([.horizontal, .vertical]) {
+                    Canvas { context, _ in
+                        view.draw(in: &context, visible: viewport, address: address, operand: selectedOperand,
+                                  breakpoints: breakpoints, programCounter: programCounter,
+                                  dark: scheme == .dark)
+                    }
+                    .frame(width: view.size.width, height: view.size.height)
+                    .id("assembly")
+                    .onTapGesture { (point: CGPoint) in
+                        guard let hit = view.hit(point) else { return }
+                        if hit.header {
+                            if folded.contains(hit.address) { folded.remove(hit.address) }
+                            else { folded.insert(hit.address) }
+                        } else {
+                            select(hit.address, hit.token)
+                        }
+                    }
+                    .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
+                        if let hit = view.hit(tap.location), let target = hit.target { follow(target) }
+                    })
+                    .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                        .onChanged { drag in
+                            let origin = dragOrigin ?? viewport.origin
+                            if dragOrigin == nil { dragOrigin = origin }
+                            position.scrollTo(x: origin.x - drag.translation.width, y: origin.y - drag.translation.height)
+                        }
+                        .onEnded { _ in dragOrigin = nil })
                 }
-                .frame(width: view.size.width, height: view.size.height)
-                .onTapGesture { (point: CGPoint) in
-                    guard let hit = view.hit(point) else { return }
-                    if hit.header {
-                        if folded.contains(hit.address) { folded.remove(hit.address) }
-                        else { folded.insert(hit.address) }
+                .scrollPosition($position)
+                .onScrollGeometryChange(for: AssemblyScroll.self, of: {
+                    AssemblyScroll(view: view, rect: $0.visibleRect, generation: generation, address: address)
+                }) { _, measured in
+                    let old = previous
+                    var scroll = measured
+                    if shift != 0 {
+                        // Qt can receive more wheel events while the next page is
+                        // being decoded. Correct the latest offset in this layout.
+                        scroll.rect.origin.y += shift
+                        reader.scrollTo("assembly", anchor: scroll.anchor)
+                        dragOrigin?.y += shift
+                    }
+                    previous = scroll
+                    if let target = scroll.focusChange(from: old) {
+                        position.scrollTo(point: target)
                     } else {
-                        select(hit.address, hit.token)
+                        scroll.prefetch(extend)
                     }
                 }
-                .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { tap in
-                    if let hit = view.hit(tap.location), let target = hit.target { follow(target) }
-                })
-                .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .global)
-                    .onChanged { drag in
-                        let origin = dragOrigin ?? viewport.origin
-                        if dragOrigin == nil { dragOrigin = origin }
-                        position.scrollTo(x: origin.x - drag.translation.width, y: origin.y - drag.translation.height)
-                    }
-                    .onEnded { _ in dragOrigin = nil })
+                .onChange(of: function?.address) { folded.removeAll() }
             }
-            .scrollPosition($position)
-            .onScrollGeometryChange(for: CGRect.self, of: { $0.visibleRect }) { _, rect in viewport = rect }
-            .onChange(of: view.focus(address), initial: true) { _, point in
-                guard let point else { return }
-                // A listing's anchor is its left gutter. Horizontal scrolling
-                // must not make a click on a visible instruction recenter it.
-                let visible = graph ? viewport.contains(point) : (viewport.minY..<viewport.maxY).contains(point.y)
-                guard !visible else { return }
-                position.scrollTo(x: graph ? point.x - proxy.size.width / 2 : 0, y: point.y - proxy.size.height / 2)
-            }
-            .onChange(of: function?.address) { folded.removeAll() }
         }
     }
 }
@@ -176,7 +195,7 @@ private struct AssemblyRow {
     }
 }
 
-struct AssemblyDocument {
+final class AssemblyDocument {
     struct Input: Equatable {
         let blocks: [BasicBlock]
         let lines: [Instruction]
@@ -184,6 +203,7 @@ struct AssemblyDocument {
         let graph: Bool
         let arm: Bool
         let folded: Set<UInt64>
+        var functions: [FunctionInfo] = []
     }
 
     static let font = Font.system(size: 13, design: .monospaced)
@@ -211,11 +231,13 @@ struct AssemblyDocument {
                 if let target = line.target, sites.contains(target) { labels[target] = "loc_" + target.hex }
             }
         }
-        if let function = source.function { labels[function.address] = CodeStyle.oneLine(function.displayName) }
+        var functions = Dictionary(uniqueKeysWithValues: source.functions.map { ($0.address, $0) })
+        if let function = source.function { functions[function.address] = function }
+        for function in functions.values { labels[function.address] = CodeStyle.oneLine(function.displayName) }
 
         func preamble(_ address: UInt64) -> [AssemblyRow] {
             var result = [AssemblyRow]()
-            if let function = source.function, function.address == address, !function.signature.isEmpty {
+            if let function = functions[address], !function.signature.isEmpty {
                 var signature = AssemblyRow(address: address)
                 signature.add("; " + CodeStyle.oneLine(function.displaySignature), .detail)
                 result.append(signature)
@@ -271,6 +293,60 @@ struct AssemblyDocument {
                             height: CGFloat(listing.count) * Self.height + 2 * Self.inset)
             boxes = [bounds]
         }
+    }
+}
+
+/// The visible range belongs to a particular document. A prepend or a trim can
+/// move it even if Qt reports identical scrollbar values and document sizes.
+struct AssemblyScroll: Equatable {
+    let view: AssemblyViewport
+    var rect: CGRect
+    let generation: UInt64
+    let address: UInt64
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rect == rhs.rect && lhs.address == rhs.address && lhs.generation == rhs.generation &&
+            lhs.view.page === rhs.view.page && lhs.view.zoom == rhs.view.zoom && lhs.view.size == rhs.view.size
+    }
+
+    // The target is the whole canvas. Identity at either edge maps to
+    // zero or one and the available scroll range spans the points between.
+    var anchor: UnitPoint {
+        UnitPoint(x: rect.minX / max(1, view.size.width - rect.width),
+                  y: rect.minY / max(1, view.size.height - rect.height))
+    }
+
+    func shift(to next: AssemblyViewport, generation: UInt64) -> CGFloat {
+        guard generation == self.generation, view.zoom == next.zoom, view.page !== next.page,
+              !view.page.input.graph, !next.page.input.graph else { return 0 }
+        // Anchor the first visible instruction, including its fractional
+        // position. Function headers and branch labels add rows of their own.
+        let height = AssemblyDocument.height * view.zoom
+        let top = AssemblyDocument.inset * view.zoom
+        let index = max(0, Int(floor((rect.minY - top) / height)))
+        let rows = view.page.rows[0]
+        guard index < rows.count, let row = rows[index...].firstIndex(where: { $0.line != nil }),
+              let point = next.focus(rows[row].address) else { return 0 }
+        return (point.y - (top + (CGFloat(row) + 0.5) * height)).rounded()
+    }
+
+    func focusChange(from old: Self?) -> CGPoint? {
+        let graph = view.page.input.graph
+        // Loading another page must never pull the viewport back to the cursor.
+        if let old, old.address == address, old.view.zoom == view.zoom, old.generation == generation,
+           old.view.page.input.graph == graph {
+            if !graph || (old.view.page === view.page && old.view.size == view.size) { return nil }
+        }
+        guard let point = view.focus(address) else { return nil }
+        let visible = graph ? rect.contains(point) : (rect.minY..<rect.maxY).contains(point.y)
+        guard !visible else { return nil }
+        return CGPoint(x: graph ? point.x - rect.width / 2 : 0, y: point.y - rect.height / 2)
+    }
+
+    func prefetch(_ extend: (ListingDirection, Int) -> Void) {
+        guard !view.page.input.graph else { return }
+        ListingPager.prefetch(viewport: rect, contentHeight: view.size.height,
+                              lineHeight: AssemblyDocument.height * view.zoom, request: extend)
     }
 }
 

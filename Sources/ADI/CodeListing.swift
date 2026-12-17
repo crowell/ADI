@@ -23,7 +23,27 @@ struct CodeListing {
     let prefixRanges: [NSRange]
     let edges: [Edge]
 
+    /// Keep a text selection on the same characters after rows are inserted
+    /// or evicted above it. Discard it if the selected text itself changed.
+    func translate(_ selection: NSRange, to next: CodeListing) -> NSRange? {
+        guard let row = prefixRanges.lastIndex(where: { $0.location <= selection.location }),
+              let instruction = instructionRows[addresses[row]],
+              let newInstruction = next.instructionRows[addresses[row]] else { return nil }
+        let shift = next.prefixRanges[newInstruction].location - prefixRanges[instruction].location
+        let moved = NSRange(location: selection.location + shift, length: selection.length)
+        guard moved.location >= 0, NSMaxRange(moved) <= next.text.length,
+              (text.string as NSString).substring(with: selection) == (next.text.string as NSString).substring(with: moved)
+        else { return nil }
+        return moved
+    }
+
     init(instructions: [Instruction], function: FunctionInfo?, section: String, showBytes: Bool, style: CodeStyle) {
+        self.init(instructions: instructions, functions: function.map { [$0] } ?? [],
+                  section: section, showBytes: showBytes, style: style)
+    }
+
+    init(instructions: [Instruction], functions: [FunctionInfo], section: String, showBytes: Bool, style: CodeStyle) {
+        let headers = Dictionary(uniqueKeysWithValues: functions.map { ($0.address, $0) })
         let listing = NSMutableAttributedString()
         var rows: [UInt64: Int] = [:]
         var references: [Int: UInt64] = [:]
@@ -56,7 +76,7 @@ struct CodeListing {
 
         for var instruction in instructions {
             let address = instruction.address
-            if let function, function.address == address {
+            if let function = headers[address] {
                 beginRow(address)
                 append("; =============== S U B R O U T I N E =======================================", style.detailColor)
                 beginRow(address)
@@ -75,7 +95,7 @@ struct CodeListing {
                 listing.append(style.assemblyLabel(label, target: address, color: style.foregroundColor, suffix: ":"))
                 pad(indent + 24 - label.count - 1)
                 let origin: String
-                if let function, function.contains(first.address) {
+                if let function = functions.last(where: { $0.contains(first.address) }) {
                     origin = CodeStyle.oneLine(function.displayName) + "+" + (first.address - function.address).hex
                 } else {
                     origin = first.address.hex
@@ -96,11 +116,11 @@ struct CodeListing {
             if let target = instruction.target, instruction.type.contains("jmp"), locations.contains(target) {
                 let number = "0x" + String(target, radix: 16)
                 if instruction.opcode.lowercased().hasSuffix(number) {
-                    let symbol = function.flatMap { $0.address == target ? $0.displayName : nil } ?? Self.label(target)
+                    let symbol = headers[target]?.displayName ?? Self.label(target)
                     instruction.opcode = String(instruction.opcode.dropLast(number.count)) + symbol
                 }
             }
-            let printedPrototype = function?.address == address && function?.signature.isEmpty == false
+            let printedPrototype = headers[address]?.signature.isEmpty == false
             listing.append(style.instruction(instruction, mnemonicWidth: style.arm ? 16 : 8,
                 includeComment: !(instruction.isAutomaticPrototype && printedPrototype), stringLimit: 512))
         }

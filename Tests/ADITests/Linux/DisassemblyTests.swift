@@ -47,6 +47,60 @@ final class LinuxDisassemblyTests: XCTestCase {
         }
     }
 
+    func testPagingAnchorsTheVisibleInstructionIncludingHeadersAndLabels() throws {
+        let lines = (0..<200).map { i in
+            Instruction(address: UInt64(i * 4), bytes: "00000000", opcode: "nop", type: "nop", comment: "")
+        }
+        let function = FunctionInfo(address: 80, name: "neighbor", size: 60, signature: "int neighbor(void)")
+        let frame = CGSize(width: 80, height: 140)
+        func page(_ range: Range<Int>, zoom: CGFloat) -> AssemblyViewport {
+            let document = AssemblyDocument(.init(blocks: [], lines: Array(lines[range]), function: nil,
+                graph: false, arm: true, folded: [], functions: [function]))
+            return AssemblyViewport(page: document, size: frame, zoom: zoom)
+        }
+        for zoom in [0.5, 1, 1.5] as [CGFloat] {
+            let old = page(40..<140, zoom: zoom), wider = page(0..<100, zoom: zoom)
+            let anchor = lines[60].address
+            let y = try XCTUnwrap(old.focus(anchor)).y - 2
+            let rect = CGRect(origin: CGPoint(x: 4, y: y), size: frame)
+            let original = AssemblyScroll(view: old, rect: rect, generation: 1, address: lines[133].address)
+            let shift = original.shift(to: wider, generation: 1)
+            // Forty prepended instructions and the neighboring signature and name.
+            XCTAssertEqual(shift, 42 * AssemblyDocument.height * zoom)
+            XCTAssertEqual(original.shift(to: wider, generation: 2), 0, "Explicit navigation starts a new window")
+            let after = AssemblyScroll(view: wider, rect: rect.offsetBy(dx: 0, dy: shift),
+                generation: 1, address: original.address)
+            XCTAssertEqual(wider.hit(CGPoint(x: 8, y: after.rect.minY + 2))?.address, anchor)
+            XCTAssertEqual(after.shift(to: old, generation: 1), -shift)
+            XCTAssertNil(after.focusChange(from: original))
+            XCTAssertNil(original.focusChange(from: after), "Bringing the old selection back into memory must not seek")
+            let labelY = try XCTUnwrap(wider.focus(function.address)).y - AssemblyDocument.height * zoom
+            let hit = wider.hit(CGPoint(x: 8 * zoom, y: labelY))
+            XCTAssertEqual(hit?.token, AssemblyToken(text: "neighbor", target: function.address))
+
+            // An additional wheel tick may land during a page load.
+            var measured = AssemblyScroll(view: wider, rect: rect.offsetBy(dx: 0, dy: 60),
+                                          generation: 1, address: original.address)
+            measured.rect.origin.y += shift
+            XCTAssertEqual(measured.anchor.y * (wider.size.height - frame.height), y + 60 + shift, accuracy: 0.01)
+            XCTAssertEqual(measured.anchor.x * (wider.size.width - frame.width), rect.minX, accuracy: 0.01)
+        }
+    }
+
+    func testPrefetchFillsShortListingsButNeverPaginatesGraphs() {
+        for graph in [true, false] {
+            let view = AssemblyViewport(page: document(graph: graph), size: screen, zoom: 1)
+            let scroll = AssemblyScroll(view: view, rect: CGRect(origin: .zero, size: screen),
+                                        generation: 0, address: string.address)
+            var requests = [ListingDirection]()
+            scroll.prefetch { direction, count in
+                XCTAssertEqual(count, 36)
+                requests.append(direction)
+            }
+            XCTAssertEqual(requests, graph ? [] : [.earlier, .later])
+        }
+    }
+
     @MainActor
     func testMemberEditsRequireTheSelectedFieldInGraphAndListing() async throws {
         let model = LinuxWorkspace()

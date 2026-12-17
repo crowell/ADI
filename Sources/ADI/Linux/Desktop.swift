@@ -408,6 +408,8 @@ struct Desktop: View {
             switch view {
             case .disassembly:
                 LinuxDisassembly(blocks: model.blocks, instructions: model.instructions, function: model.function,
+                    functions: model.useGraph ? [] : info.functions(in: model.instructions),
+                    generation: model.listingPager.generation, extend: model.extendListing,
                     graph: model.useGraph, arm: info.isARM, address: model.address, selectedOperand: model.operand,
                     zoom: model.zoom, select: { model.select($0, $1, in: .disassembly) },
                     follow: model.follow, breakpoints: model.debugger.breakpoints,

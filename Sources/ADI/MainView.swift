@@ -272,7 +272,8 @@ struct AnalysisInspector: View {
                               follow: model.follow, action: model.performAssemblyAction, viewport: model.viewport,
                               breakpoints: breakpoints, programCounter: displayPC)
                 } else {
-                    ListingView(instructions: model.instructions, function: model.function,
+                    ListingView(instructions: model.instructions, functions: model.info?.functions(in: model.instructions) ?? [],
+                                generation: model.listingPager.generation, requestPage: model.requestListingPage,
                                 section: model.section?.shortName ?? "seg", arm: arm, selection: selection,
                                 fontSize: model.fontSize, showBytes: model.showBytes, search: search,
                                 selectedOperand: model.selectedOperand, selectOperand: model.selectOperand,

@@ -127,8 +127,15 @@ final class R2Engine: @unchecked Sendable {
         try await withSession { $0.projectDirectory != nil }
     }
 
-    func listing(at address: UInt64, combineAddresses: Bool = false) async throws -> [Instruction] {
-        try await withSession { try $0.listing(at: address, combineAddresses: combineAddresses) }
+    func listing(at address: UInt64, combineAddresses: Bool = false, info: BinaryInfo? = nil) async throws -> [Instruction] {
+        try await withSession { try $0.listing(at: address, combineAddresses: combineAddresses, info: info) }
+    }
+
+    func listingPage(from edge: Instruction, direction: ListingDirection, info: BinaryInfo,
+                     combineAddresses: Bool) async throws -> [Instruction] {
+        try await withSession {
+            try $0.listingPage(from: edge, direction: direction, info: info, combineAddresses: combineAddresses)
+        }
     }
 
     func graph(at address: UInt64, combineAddresses: Bool = false) async throws -> [BasicBlock] {
@@ -1958,12 +1965,74 @@ private extension Session {
         }
     }
 
-    func listing(at address: UInt64, combineAddresses: Bool) throws -> [Instruction] {
-        let section = sections.first { $0.contains(address) }
+    private func listingBounds(at address: UInt64, info: BinaryInfo?) -> ClosedRange<UInt64>? {
+        let mapping = info?.mapping(at: address)
+        if let info, !info.mappings.isEmpty, mapping == nil { return nil }
+        guard let section = sections.first(where: { $0.contains(address) }) else { return mapping }
+        let end = section.address + min(section.size - 1, .max - section.address)
+        let range = section.address...end
+        return mapping.map { range.clamped(to: $0) } ?? range
+    }
+
+    func listingPage(from edge: Instruction, direction: ListingDirection, info: BinaryInfo?,
+                     combineAddresses: Bool, count: Int = 192) throws -> [Instruction] {
+        guard let range = listingBounds(at: edge.address, info: info) else { return [] }
+        let size = direction == .later ? max(1, UInt64(edge.bytes.utf8.count / 2)) : 0
+        guard size <= range.upperBound - edge.address else { return [] }
+        return try window(at: edge.address + size, direction: direction, count: count, range: range,
+                          combineAddresses: combineAddresses, info: info)
+    }
+
+    /// The address is the first byte to include going forward, or the first
+    /// byte already loaded going backward. Keep the two windows disjoint.
+    private func window(at address: UInt64, direction: ListingDirection, count: Int, range: ClosedRange<UInt64>,
+                        combineAddresses: Bool, info: BinaryInfo?, frame: AssemblyFrame? = nil) throws -> [Instruction] {
+        // Read one extra ARM64 word so a page break cannot split ADRP + ADD.
+        let lookahead = combineAddresses && isARM64
+        let limit = count + (lookahead ? 1 : 0)
+        let raw: [Row]
+        let bounds: ClosedRange<UInt64>
+        switch direction {
+        case .earlier:
+            guard address > range.lowerBound else { return [] }
+            bounds = range.lowerBound...(address - 1)
+            let distance = address - range.lowerBound
+            if isARM64 {
+                let words = min(UInt64(limit), distance / 4)
+                guard words > 0 else { return [] }
+                raw = try rows("pdj \(words) @ \(address - 4 * words)")
+            } else {
+                // Let r2 walk instruction boundaries on variable-width targets.
+                // A larger temporary block avoids truncating the tail on older r2s.
+                let n = min(UInt64(limit), distance)
+                raw = try rows("pdj -\(n) @ \(address)!4096")
+            }
+        case .later:
+            bounds = address...range.upperBound
+            raw = try rows("pdj \(limit) @ \(address)")
+        }
+        // pdj can return padding beyond the end of a mapping, or walk
+        // forward again when a backward request reaches address zero.
+        var lastByte: UInt64?
+        let ops = raw.filter { row in
+            guard let start = row.address, bounds.contains(start), lastByte.map({ start > $0 }) ?? true else { return false }
+            let extent = max(1, row.number("size")) - 1
+            guard extent <= bounds.upperBound - start else { return false }
+            lastByte = start + extent
+            return true
+        }
+        var lines = decode(ops, combineAddresses: combineAddresses, frame: frame, linearInfo: info)
+        if lookahead, ops.count > count {
+            if direction == .later, lines.last?.secondAddress == nil { lines.removeLast() }
+            if direction == .earlier, lines.first?.secondAddress == nil { lines.removeFirst() }
+        }
+        return lines
+    }
+
+    func listing(at address: UInt64, combineAddresses: Bool, info: BinaryInfo?) throws -> [Instruction] {
+        let range = listingBounds(at: address, info: info)
         var instructions = [Instruction]()
         let enclosing = try function(at: address)
-        // The prefix and suffix can contain other functions. Never lend
-        // those instructions this function's frame.
         let frame = enclosing.flatMap { assemblyFrame(for: $0, linear: true) }
         if let function = enclosing, function.number("ninstrs") <= 4_000,
            function.number("size") <= 65_536, let start = function.address {
@@ -1972,21 +2041,20 @@ private extension Session {
                 .sorted { $0.address < $1.address }
         }
         if !instructions.contains(where: { $0.contains(address) }) {
-            instructions = decode(try rows("pdj 128 @ \(address)"), combineAddresses: combineAddresses, frame: frame)
-        } else if let last = instructions.last {
-            let next = last.address &+ UInt64(max(last.bytes.utf8.count / 2, 1))
-            if next > last.address, section?.contains(next) == true {
-                instructions += decode(try rows("pdj 48 @ \(next)"), combineAddresses: combineAddresses, frame: frame)
-            }
+            instructions = try window(at: address, direction: .later, count: 128, range: range ?? 0 ... .max,
+                                      combineAddresses: combineAddresses, info: info, frame: frame)
+        } else if let last = instructions.last, let range, range.contains(last.address) {
+            instructions += try listingPage(from: last, direction: .later, info: info,
+                                            combineAddresses: combineAddresses, count: 48)
         }
-        if let start = instructions.first?.address, let section, start > section.address {
-            let previous = decode(try rows("pdj -24 @ \(start)"), combineAddresses: combineAddresses, frame: frame)
-                .filter { $0.address < start }
+        if let first = instructions.first, let range, range.contains(first.address) {
+            let previous = try listingPage(from: first, direction: .earlier, info: info,
+                                           combineAddresses: combineAddresses, count: 24)
             instructions.insert(contentsOf: previous, at: 0)
         }
         var seen = Set<UInt64>()
         return Array(instructions.filter {
-            (section?.contains($0.address) ?? true) && seen.insert($0.address).inserted
+            (range?.contains($0.address) ?? true) && seen.insert($0.address).inserted
         }.prefix(4_096))
     }
 }
@@ -2243,12 +2311,28 @@ private extension Session {
 
     /// Fold within a block or listing only. A branch, symbol or other incoming
     /// reference to the ADD must keep its own entry point visible.
-    func decode(_ rows: [Row], combineAddresses: Bool, frame: AssemblyFrame?) -> [Instruction] {
-        guard combineAddresses, isARM64 else { return rows.compactMap { instruction($0, frame: frame) } }
+    func decode(_ rows: [Row], combineAddresses: Bool, frame: AssemblyFrame?,
+                linearInfo: BinaryInfo? = nil) -> [Instruction] {
+        // pdj can span several functions. Refresh the frame once per owner,
+        // without borrowing stack slots from the function under the cursor.
+        var owner = frame?.start
+        var current = frame
+        func line(_ row: Row) -> Instruction? {
+            if let linearInfo, row.value("fcn_addr") != owner {
+                owner = row.value("fcn_addr")
+                current = nil
+                if let owner, linearInfo.function(at: owner)?.address == owner,
+                   let function = try? function(at: owner), function.address == owner {
+                    current = assemblyFrame(for: function, linear: true)
+                }
+            }
+            return instruction(row, frame: current)
+        }
+        guard combineAddresses, isARM64 else { return rows.compactMap(line) }
         let targets = Set(rows.compactMap { $0.value("jump") })
         var lines = [Instruction]()
         for row in rows {
-            guard let op = instruction(row, frame: frame) else { continue }
+            guard let op = line(row) else { continue }
             if row.text("opcode").hasPrefix("add "), let page = lines.last,
                let pair = ARM64AddressPair(page, op),
                !targets.contains(op.address), row.rows("xrefs").isEmpty,

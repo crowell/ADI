@@ -100,7 +100,11 @@ final class Workspace {
     var focusFilter = 0
     var focusFind = 0
     var focusConsole = 0
-    var instructions = [Instruction]()
+    let listingPager = ListingPager()
+    var instructions: [Instruction] {
+        get { listingPager.lines }
+        set { listingPager.reset(newValue) }
+    }
     var blocks = [BasicBlock]()
     private(set) var decompiler = DecompilerBackend.r2ghidra
     private(set) var usedPDCFallback = false
@@ -310,7 +314,19 @@ final class Workspace {
             }
             return nil
         }
-        return instructions.first { $0.contains(value) }
+        return listingPager.line(at: value)
+    }
+
+    func requestListingPage(_ direction: ListingDirection, visibleRows: Int) {
+        guard let info, !usesGraph, visibleViews.contains(.disassembly),
+              pendingAddress[.disassembly] == nil, viewErrors[.disassembly] == nil else { return }
+        listingPager.request(direction, engine: engine, info: info, combineAddresses: combineAddresses,
+                             visibleRows: visibleRows, selection: { [weak self] in self?.address },
+                             updateStrings: { [weak self] rows in
+            if self?.strings?.count != rows.count { self?.strings = rows }
+        }) { [weak self] error in
+            self?.log("Could not extend the disassembly. \(error)")
+        }
     }
 
     func setGraphMode(_ enabled: Bool) {
@@ -657,6 +673,7 @@ final class Workspace {
     }
 
     private func cancelRenders() {
+        listingPager.cancel()
         for view in Array(renderTasks.keys) { cancelRender(view) }
         displayed.removeAll()
         viewErrors.removeAll()
@@ -680,13 +697,15 @@ final class Workspace {
             focus(other)
         }
         for old in Array(renderTasks.keys) where !visible.contains(old) { cancelRender(old) }
+        if !visible.contains(.disassembly) { listingPager.cancel() }
         for view in tabs where visible.contains(view) {
             if pendingAddress[view] == address { continue }
             if let prior = displayed[view], viewErrors[view] == nil {
                 let sameFunction = info?.function(at: prior)?.address == function?.address
                 if (view == .hex && containsByte(address)) ||
                     (view == .pseudo && sameFunction && function != nil) ||
-                    (view == .disassembly && sameFunction && line(at: address) != nil) {
+                    (view == .disassembly && usesGraph && sameFunction && line(at: address) != nil) ||
+                    (view == .disassembly && !usesGraph && instructions.contains { $0.contains(address) }) {
                     cancelRender(view)
                     continue
                 }
@@ -697,6 +716,7 @@ final class Workspace {
 
     private func render(_ view: Subview, keepContent: Bool = false) {
         guard let info else { return }
+        if view == .disassembly { listingPager.cancel() }
         cancelRender(view)
         viewErrors[view] = nil
         switch view {
@@ -733,6 +753,7 @@ final class Workspace {
                             try Task.checkCancellation()
                             if !result.isEmpty && result.contains(where: { $0.instructions.contains(where: { $0.contains(at) }) }) {
                                 try await updateStringLabels(from: engine)
+                                instructions = []
                                 blocks = result
                                 return
                             }
@@ -742,8 +763,9 @@ final class Workspace {
                         }
                         graphEnabled = false
                     }
-                    let result = try await engine.listing(at: at, combineAddresses: combineAddresses)
+                    let result = try await engine.listing(at: at, combineAddresses: combineAddresses, info: info)
                     try await updateStringLabels(from: engine)
+                    blocks = []
                     instructions = result
                     if result.isEmpty { viewErrors[view] = "No instructions at \(at.r2Address)." }
                 case .pseudo:

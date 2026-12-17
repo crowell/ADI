@@ -34,7 +34,11 @@ final class LinuxWorkspace {
     }
     var history = NavigationHistory()
     var blocks: [BasicBlock] = []
-    var instructions: [Instruction] = []
+    let listingPager = ListingPager()
+    var instructions: [Instruction] {
+        get { listingPager.lines }
+        set { listingPager.reset(newValue) }
+    }
     var operand: AssemblyToken?
     private(set) var decompiler = DecompilerBackend.r2ghidra
     var code: DecompiledFunction?
@@ -107,8 +111,20 @@ final class LinuxWorkspace {
             }
             return nil
         }
-        return instructions.first(where: { $0.contains(address) })
+        return listingPager.line(at: address)
     }
+
+    func extendListing(_ direction: ListingDirection, visibleRows: Int) {
+        guard let info, !closing, !useGraph, layout.visible.contains(.disassembly),
+              !loadingViews.contains(.disassembly), failedViews[.disassembly] == nil else { return }
+        listingPager.request(direction, engine: engine, info: info, combineAddresses: true, visibleRows: visibleRows,
+            selection: { [weak self] in self?.address }, updateStrings: { [weak self] rows in
+                guard let self, self.stringTable?.count != rows.count else { return }
+                self.stringTable = rows
+                if self.tables[.strings] != nil { self.tables[.strings] = rows }
+            }) { [weak self] message in self?.log(message) }
+    }
+
     var sample: URL? {
         #if os(Windows)
         let name = "WordCount.exe"
@@ -148,6 +164,7 @@ final class LinuxWorkspace {
         cancelOpen()
         dismiss()
         renderTask?.cancel()
+        listingPager.cancel()
         debugger.reset()
         engine.close()
     }
@@ -445,6 +462,7 @@ final class LinuxWorkspace {
     private func render(_ views: [Subview]) {
         guard let info else { return }
         renderTask?.cancel()
+        if views.contains(.disassembly) || !layout.visible.contains(.disassembly) { listingPager.cancel() }
         loadingViews = Set(views)
         error = ""
         let site = address, start = function?.address, session = engine
@@ -483,7 +501,7 @@ final class LinuxWorkspace {
             }
             try Task.checkCancellation()
             if result.isEmpty {
-                let lines = try await session.listing(at: site, combineAddresses: true)
+                let lines = try await session.listing(at: site, combineAddresses: true, info: info)
                 try Task.checkCancellation()
                 if start != nil { graph = false }
                 instructions = lines
