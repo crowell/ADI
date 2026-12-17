@@ -115,7 +115,7 @@ struct Desktop: View {
     private var mainWindow: some View {
         @Bindable var workspace = model
         return VStack(spacing: 0) {
-            Toolbar(model: model, focusFunctions: { focus(.functions) }, toggleOutput: toggleOutput)
+            Toolbar(model: model, focusFunctions: { focus(.functions) }, toggleOutput: toggleOutput, focusAI: { focus(.ai) })
             if let info = model.info {
                 NavigationBand(model: model, info: info)
                 Divider()
@@ -297,6 +297,7 @@ struct Desktop: View {
         switch panel {
         case .view(let view):
             header(panel, geometry: geometry)
+            if view == .pseudo, model.aiCodeKey != nil { AICodeControls(model: model) }
             pane(view)
         case .functions:
             if let info = model.info {
@@ -310,6 +311,9 @@ struct Desktop: View {
         case .output:
             header(panel, geometry: geometry)
             output
+        case .ai:
+            header(panel, geometry: geometry)
+            AIChatView(model: model, chat: model.ai)
         case .overview, .debug: EmptyView()
         }
     }
@@ -353,6 +357,7 @@ struct Desktop: View {
             if panel == .output {
                 Button("Clear") { model.logs = [] }.buttonStyle(.plain)
             }
+            if panel == .ai { Button("Close") { model.hideAI() }.buttonStyle(.plain) }
             if floating == nil {
                 Button("Float") { move(panel, .site(.floating)) }.buttonStyle(.plain)
                     .help("Detach " + panel.title)
@@ -493,6 +498,7 @@ struct Desktop: View {
     }
 
     private func handle(_ event: KeyPress) -> KeyPress.Result {
+        if model.ai.editing { return .ignored }
         guard model.active, !model.choosing, model.edit == nil, model.resultTitle.isEmpty else { return .ignored }
         let key = event.key
         if event.modifiers.contains(.control) {

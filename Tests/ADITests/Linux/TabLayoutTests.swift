@@ -2,6 +2,22 @@ import XCTest
 @testable import ADI
 
 final class TabLayoutTests: XCTestCase {
+    func testChatIsOptionalAndRestoresWithoutChangingTheCodeTab() throws {
+        var layout = TabLayout()
+        XCTAssertFalse(layout.panels(at: .right).contains(.ai))
+        layout.activate(.ai)
+        XCTAssertEqual(layout.active(at: .right), .ai)
+        layout.place(.ai, at: .site(.floating))
+        let data = try JSONEncoder().encode(layout)
+        var saved = try JSONDecoder().decode(TabLayout.self, from: data)
+        XCTAssertEqual(saved.floating, [.ai])
+        saved.hideAI()
+        XCTAssertTrue(saved.floating.isEmpty)
+        XCTAssertEqual(saved.primary, .disassembly)
+        saved.activate(.ai)
+        XCTAssertEqual(saved.active(at: .right), .ai)
+    }
+
     func testDraggingActivePseudocodeToSplitRevealsGraph() {
         var layout = TabLayout()
         layout.activate(.view(.pseudo))

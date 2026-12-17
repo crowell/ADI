@@ -127,6 +127,7 @@ struct AppMenus: Commands {
                 Toggle("Functions", isOn: Binding(get: { model.showFunctions }, set: { model.setVisible(.functions, $0) }))
                 Toggle("Graph Overview", isOn: Binding(get: { model.showMap }, set: { model.setVisible(.overview, $0) }))
                 Toggle("Output", isOn: Binding(get: { model.showOutput }, set: { model.setVisible(.output, $0) }))
+                Button("r2ai Chat") { model.reveal(.ai) }.keyboardShortcut("l", modifiers: [.command, .shift])
                 Button("Focus Command Line") { model.reveal(.output); model.focusConsole += 1 }
                     .keyboardShortcut("l")
                 Divider()

@@ -18,13 +18,26 @@ To save a separate `.adi` database, choose **File → Save ADI Database As** (**
 
 Open a binary and press **F5**. On first use, ADI selects r2ghidra if installed. Otherwise it uses radare2’s built-in `pdc`. Click the decompiler name at the bottom right to switch in place. On macOS you can also use **Options → Decompiler**.
 
-The menu includes decompilers that radare2 reports, such as **r2ghidra** (`pdg`), **r2dec** (`pdd`), **r2dq** (`pdq`) and **r2zword** (`pdw`). Reopen the file after installing a plugin. [Kuna](../BUILDING.md#optional-kuna-decompiler) runs separately on the local binary. ADI remembers your choice. If the preferred decompiler is missing or a radare2 plugin returns no code, ADI falls back to `pdc` without changing that preference.
+The menu includes decompilers that radare2 reports, such as **r2ghidra** (`pdg`), **r2dec** (`pdd`), **r2dq** (`pdq`) and **r2zword** (`pdw`). Reopen the file after installing a plugin. [Kuna](../BUILDING.md#optional-kuna-decompiler) runs separately on the local binary. ADI remembers your choice. If the preferred decompiler is missing or a conventional radare2 plugin returns no code, ADI falls back to `pdc` without changing that preference.
+
+For AI pseudocode, select **r2ai (-d)** or **decai (-d)**, [enable AI](#chat-with-r2ai) and click **Decompile function**. ADI only sends the function on request. Browsing functions or restoring a saved layout won’t submit anything. **Regenerate** requests another result. Both plugins produce read-only text. r2ai uses your chat settings and runs asynchronously. decai uses its own `~/.config/r2ai/decai.txt` settings and occupies the radare2 session until the command returns.
 
 For editing, select **r2ghidra** or **Kuna**. In either one, click an argument or local in its declaration or in the function body. Press **N** to rename it, **Y** to set its C type or **X** to see its uses. Clear the name to restore the original. Choose **Use inferred type** to remove a type assignment.
 
 For example, in Kuna's WordCount `_main`, set the second argument to `char **` and name it `argv`. Kuna may combine two locals into `char *v1`. Click `v1` and press **N** to name it `inputText`. ADI updates its declaration and every use. In `count_char`, assign [WordStats](#work-with-types) as `WordStats *` to the first argument and press **X** on `digitCount` to find [reads and writes](#find-variable-and-member-references) across functions.
 
 ADI saves local names and type assignments separately for each decompiler in the analysis database. Function names, [function prototypes](#edit-a-function-prototype) and Local Types are shared. If Kuna declines a type or a change would split a local with saved edits, ADI keeps the previous assignments. Clear the affected local's edits before changing the type that produced it.
+
+## Chat with r2ai
+
+1. Install the radare2 plugin with `r2pm -Uci r2ai` and reopen the binary. Use a version whose `r2ai -s?` lists `-sj` and `-sc`. For the independent decai decompiler, install `r2pm -Uci decai`.
+2. Click the **r2ai** toolbar button or use **View → r2ai Chat** (**⇧⌘L**) on macOS. Choose **Enable AI for this file** only for trusted inputs. ADI needs a radare2 session without `-S` to run agents and contact providers. It replays your analysis edits when switching sessions and keeps the binary read-only. Closing the file ends access.
+3. Open **Settings** to choose a provider, model and optional API base URL. On macOS or Linux, choose **acp** and enter an agent command such as `pmai --acp` or `codex-acp`. Install and sign in to the agent separately. It runs with your permissions. Connection changes apply to new chats and r2ai decompilation for the open file.
+4. Leave **API key** blank to use the provider’s existing key. Entering a key replaces its entry in r2ai’s shared plaintext file `~/.config/r2ai/apikeys.txt`. A provider environment variable such as `OPENAI_API_KEY` takes priority.
+
+Each message includes the current address, function name if available, and architecture. **Attach function** includes the selected function’s code with the first question. **Tools** lets the model request read-only queries against your live session. Review the command and address, then choose **Allow once** to send the result to the provider or **Decline**. ADI accepts queries such as `afi`, `pd 16` and `pdf @ 0x1000`. It blocks command chains, writes and shell commands.
+
+Use **+** to run another chat while a reply or tool approval is pending. Tabs keep separate drafts, provider connections and conversation history. Click a message address to return to it. **Stop** interrupts the current request. Closing a tab releases its agent session. Hiding the pane keeps chats running until you close the file. ADI keeps chat history in memory.
 
 ## Arrange the desktop
 

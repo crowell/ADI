@@ -7,6 +7,8 @@ With r2ghidra or [Kuna](BUILDING.md#optional-kuna-decompiler), press **N** to re
 
 Open and save [native radare2 projects](docs/USAGE.md#save-and-open-radare2-projects) (`.rprj`) or keep using `.adi` databases.
 
+With [r2ai](docs/USAGE.md#chat-with-r2ai), open parallel chat tabs about the current analysis, choose a provider or ACP agent, and review tool requests. The decompiler menu also supports `r2ai -d` and `decai -d`.
+
 [Build for macOS](BUILDING.md#build-the-mac-app) · [Build for Linux](BUILDING.md#build-the-linux-app) · [Build for Windows](BUILDING.md#build-the-windows-app) · [User guide](docs/USAGE.md)
 
 ![Control-flow graph of WordCount’s main function in ADI](docs/graph.png)

@@ -180,6 +180,9 @@ struct DockContent: View {
             switch panel {
             case .functions: FunctionsPane(model: model)
             case .output: OutputPane(model: model)
+            case .ai:
+                PaneHeader(model: model, pane: panel) { EmptyView() }
+                AIChatView(model: model, chat: model.ai)
             case .overview:
                 PaneHeader(model: model, pane: panel) {
                     IconButton("arrow.up.left.and.arrow.down.right", "Fit graph", color: .secondary, size: 12, width: 18) {

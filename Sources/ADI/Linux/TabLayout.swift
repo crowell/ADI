@@ -5,6 +5,12 @@ struct TabLayout: Equatable {
     private var order = Subview.allCases
     private var previous = [DockSite: DockPanel]()
     private var outputHidden = false
+    private var aiVisible = false
+
+    mutating func hideAI() {
+        if site(of: .ai) == .floating { dock(.ai) }
+        aiVisible = false
+    }
 
     var outputVisible: Bool {
         get { !outputHidden }
@@ -21,7 +27,7 @@ struct TabLayout: Equatable {
 
     private var panels: [DockPanel] {
         let tools: [DockPanel] = outputVisible ? [.functions, .output] : [.functions]
-        return tools + order.map(DockPanel.view)
+        return tools + (aiVisible ? [.ai] : []) + order.map(DockPanel.view)
     }
 
     var main: [Subview] { panels(at: .center).compactMap(\.view) }
@@ -78,6 +84,7 @@ struct TabLayout: Equatable {
         let leaving = origin != target && active(at: origin) == panel
         if let current = active(at: target), current != panel { previous[target] = current }
         if panel == .output { outputHidden = false }
+        if panel == .ai { aiVisible = true }
         layout.place(panel, at: target)
 
         // Dragging the active tab away should reveal the previous selection
@@ -95,6 +102,7 @@ extension TabLayout: Codable {
         order = try state.decode([Subview].self, forKey: .order)
         previous = try state.decode([DockSite: DockPanel].self, forKey: .previous)
         outputHidden = try state.decode(Bool.self, forKey: .outputHidden)
+        aiVisible = try state.decodeIfPresent(Bool.self, forKey: .aiVisible) ?? false
 
         let saved = Set(order)
         guard saved.count == order.count, !main.isEmpty else {
@@ -104,12 +112,13 @@ extension TabLayout: Codable {
 
         // Hidden Output still owns a dock. A previous selection can have
         // moved since it was active, but a current selection must belong here.
-        let supported = Set(panels + [.output])
+        let supported = Set(panels + [.output, .ai])
         func valid(_ panel: DockPanel, at site: DockSite) -> Bool {
             supported.contains(panel) && (site != .center || panel.view != nil)
         }
         guard layout.placements.allSatisfy({ valid($0.key, at: $0.value) }),
               outputVisible || site(of: .output) != .floating,
+              aiVisible || site(of: .ai) != .floating,
               Set(layout.returnSites.keys) == floating,
               layout.returnSites.allSatisfy({ $0.value != .floating && valid($0.key, at: $0.value) }),
               layout.selected.allSatisfy({ site, panel in

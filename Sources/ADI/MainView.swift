@@ -238,6 +238,7 @@ struct AnalysisInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             if model.findVisible && model.tab == view { FindBar(model: model) }
+            if view == .pseudo, model.aiCodeKey != nil { AICodeControls(model: model) }
             inspector.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.workSurface).clipped()
                 .simultaneousGesture(TapGesture().onEnded { model.focus(view) })

@@ -47,6 +47,8 @@ final class Workspace {
     var debugArguments: [String] = []
     var debugDirectory = ""
     let debugger = DebugSession()
+    var ai = AIChat()
+    var showAI = false
     var debugPanes = Set<DebugPane>()
     let viewport = GraphViewport()
     let docking = DockController()
@@ -213,6 +215,9 @@ final class Workspace {
     }
 
     func closeFile() {
+        ai.shutdown()
+        ai = AIChat()
+        showAI = false
         cancelRenders()
         debugger.reset()
         debugPanes.removeAll()
@@ -714,6 +719,11 @@ final class Workspace {
         }
     }
 
+    func reloadAICode() {
+        displayed[.pseudo] = nil
+        if visibleViews.contains(.pseudo) { render(.pseudo) }
+    }
+
     private func render(_ view: Subview, keepContent: Bool = false) {
         guard let info else { return }
         if view == .disassembly { listingPager.cancel() }
@@ -774,6 +784,11 @@ final class Workspace {
                         return
                     }
                     guard let function = info.function(at: at) else { viewErrors[view] = "Select a function to decompile."; return }
+                    if decompiler.isAI {
+                        clearPseudocode()
+                        if let key = aiCodeKey, let result = ai.code[key] { installPseudocode(result, in: function) }
+                        return
+                    }
                     let result = try await engine.decompile(at: function.address, using: decompiler)
                     try Task.checkCancellation()
                     installPseudocode(result, in: function)

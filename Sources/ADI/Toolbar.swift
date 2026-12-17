@@ -149,6 +149,9 @@ struct WorkspaceToolbar: View {
             Grip()
             IconButton("sidebar.left", "Functions", selected: model.showFunctions) { model.setVisible(.functions, !model.showFunctions) }
             IconButton("rectangle.bottomthird.inset.filled", "Output", selected: model.showOutput) { model.setVisible(.output, !model.showOutput) }
+            IconButton(DockPanel.ai.icon, "r2ai chat (⇧⌘L)", color: teal, selected: model.showAI) {
+                model.reveal(.ai)
+            }
             IconButton("questionmark.circle", "Keyboard shortcuts") { model.dialog = .shortcuts }
         }
     }

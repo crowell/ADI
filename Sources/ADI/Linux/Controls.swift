@@ -5,6 +5,7 @@ struct Toolbar: View {
     let model: LinuxWorkspace
     let focusFunctions: () -> Void
     let toggleOutput: () -> Void
+    let focusAI: () -> Void
     private var debug: DebugSession { model.debugger }
 
     var body: some View {
@@ -52,6 +53,7 @@ struct Toolbar: View {
                 if !compact { Text(model.binary?.lastPathComponent ?? "").lineLimit(1) }
                 action("Functions", "Find function (Ctrl+F)", focusFunctions)
                 action("Output", "Toggle output (Ctrl+L to focus)", toggleOutput)
+                action("r2ai", "Chat with r2ai", focusAI)
                 Menu("Desktop") {
                     Button("Save Desktop") { model.saveDesktop() }
                     Button("Restore Saved Desktop") { model.restoreDesktop() }.disabled(!model.desktopSaved)

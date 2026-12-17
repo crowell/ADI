@@ -29,17 +29,22 @@ extension R2Engine {
             return self
         }
         guard NativeProject.matches(file) else { throw TypeIssue("Choose a .rprj or .adi file.") }
-        if try await supportsProjectWrites() {
-            try await writeProject(edits, to: file)
-            return self
-        }
+        let writer = try await projectSession(restoring: edits)
+        try await writer.writeProject(edits, to: file)
+        return writer
+    }
+
+    /// Project export and opt-in AI both require an r2 session without -S.
+    /// Keep the original running until the replacement has replayed every edit.
+    func projectSession(restoring edits: Database) async throws -> R2Engine {
+        if try await supportsProjectWrites() { return self }
+        let binary = URL(fileURLWithPath: edits.path)
         guard edits.matches(try Database(binary: binary)) else { throw DatabaseError.changed }
         let writer = R2Engine()
         let info = try await writer.open(binary, forExport: true)
         let result = try await writer.restore(edits, in: info, native: false)
         if let warning = result.warnings.first { throw TypeIssue(warning) }
         try Task.checkCancellation()
-        try await writer.writeProject(edits, to: file)
         return writer
     }
 

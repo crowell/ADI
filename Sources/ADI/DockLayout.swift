@@ -38,7 +38,7 @@ enum DockSite: String, CaseIterable, Codable {
 }
 
 enum DockPanel: Hashable, Identifiable, Codable {
-    case functions, overview, output
+    case functions, overview, output, ai
     case debug(DebugPane)
     case view(Subview)
 
@@ -48,6 +48,7 @@ enum DockPanel: Hashable, Identifiable, Codable {
         case .functions: "Functions"
         case .overview: "Graph overview"
         case .output: "Output"
+        case .ai: "r2ai"
         case .debug(let pane): pane.rawValue
         case .view(let view): view.rawValue
         }
@@ -63,6 +64,7 @@ enum DockPanel: Hashable, Identifiable, Codable {
         case .functions: "function"
         case .overview: "flowchart"
         case .output: "list.bullet.rectangle"
+        case .ai: "bubble.left.and.bubble.right"
         case .debug(let pane): pane.icon
         case .view(let view): view.icon
         }
@@ -78,6 +80,7 @@ enum DockPanel: Hashable, Identifiable, Codable {
         case .functions: .left
         case .overview: .leftLower
         case .output: .bottom
+        case .ai: .right
         case .view: .center
         case .debug(.registers), .debug(.locals): .right
         case .debug: .rightLower
@@ -89,6 +92,7 @@ enum DockPanel: Hashable, Identifiable, Codable {
         case .functions: CGSize(width: 350, height: 520)
         case .overview: CGSize(width: 350, height: 265)
         case .output: CGSize(width: 730, height: 265)
+        case .ai: CGSize(width: 450, height: 575)
         case .view: CGSize(width: 790, height: 540)
         case .debug: CGSize(width: 430, height: 360)
         }
